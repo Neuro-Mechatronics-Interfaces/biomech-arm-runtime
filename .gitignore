@@ -19,6 +19,7 @@
 __pycache__/
 *.pyc
 .venv/
+.venv_ci/
 /tools/**/*.egg-info/
 
 # Editor
