@@ -1,0 +1,1 @@
+<mujoco model="trav"><include file="../../../../../../etc/passwd"/></mujoco>

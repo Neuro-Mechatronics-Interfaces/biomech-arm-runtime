@@ -1,0 +1,21 @@
+{
+  "_comment": "Declarative alias table for the MyoSuite model progression. Entry paths are relative to the resolved source root (--source-root, else $MYOSUITE_ROOT / $MYOSUITE_MODEL_ROOT). These are the conventional MyoSuite simhive locations; adjust to match the pinned MyoSuite revision if its layout differs. Explicit --entry always overrides an alias.",
+  "aliases": {
+    "myoElbow": {
+      "entry": "myosuite/simhive/myo_sim/elbow/myoelbow_1dof6muscles.xml",
+      "display_name": "MyoElbow (1 DoF, 6 muscles)"
+    },
+    "myoHand": {
+      "entry": "myosuite/simhive/myo_sim/hand/myohand.xml",
+      "display_name": "MyoHand"
+    },
+    "myoArmNoHandMuscles": {
+      "entry": "myosuite/simhive/myo_sim/arm/myoarm_nohandmuscles.xml",
+      "display_name": "MyoArm (no hand muscles)"
+    },
+    "myoArm": {
+      "entry": "myosuite/simhive/myo_sim/arm/myoarm.xml",
+      "display_name": "MyoArm (full)"
+    }
+  }
+}

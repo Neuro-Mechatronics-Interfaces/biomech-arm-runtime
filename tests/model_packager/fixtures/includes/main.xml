@@ -1,0 +1,13 @@
+<mujoco model="inc">
+  <include file="parts/defaults.xml"/>
+  <worldbody>
+    <body name="base">
+      <joint name="j0" type="hinge" axis="0 0 1"/>
+      <geom name="gb" type="sphere" size="0.05"/>
+      <include file="parts/nested/child.xml"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <motor name="a0" joint="j0"/>
+  </actuator>
+</mujoco>

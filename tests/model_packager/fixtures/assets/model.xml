@@ -1,0 +1,12 @@
+<mujoco model="assets">
+  <compiler angle="radian" meshdir="meshes"/>
+  <asset>
+    <mesh name="tri" file="tet.obj"/>
+  </asset>
+  <worldbody>
+    <body name="b">
+      <freejoint/>
+      <geom name="gm" type="mesh" mesh="tri"/>
+    </body>
+  </worldbody>
+</mujoco>

@@ -1,0 +1,127 @@
+// biomech_api.cpp -- the exported C ABI. Thin, exception-safe wrappers over
+// biomech::runtime::Runtime. No MuJoCo or C++ types cross this boundary.
+#include "biomech/biomech_api.h"
+
+#include <cstring>
+#include <new>
+#include <string>
+
+#include "runtime/runtime.hpp"
+
+using biomech::runtime::Runtime;
+
+// The opaque handle simply owns a Runtime.
+struct BioHandle {
+    std::unique_ptr<Runtime> rt;
+};
+
+extern "C" {
+
+BIOMECH_API uint32_t bio_abi_version(void) {
+    return (uint32_t(BIOMECH_ABI_VERSION_MAJOR) << 16) |
+           (uint32_t(BIOMECH_ABI_VERSION_MINOR) << 8) | uint32_t(BIOMECH_ABI_VERSION_PATCH);
+}
+
+BIOMECH_API const char* bio_build_string(void) {
+    static const std::string s = std::string("biomech ") +
+        std::to_string(BIOMECH_ABI_VERSION_MAJOR) + "." +
+        std::to_string(BIOMECH_ABI_VERSION_MINOR) + "." +
+        std::to_string(BIOMECH_ABI_VERSION_PATCH);
+    return s.c_str();
+}
+
+BIOMECH_API const char* bio_status_string(int status) {
+    switch (status) {
+        case BIO_OK: return "ok";
+        case BIO_ERR_INVALID_ARGUMENT: return "invalid argument";
+        case BIO_ERR_ABI_MISMATCH: return "ABI major version mismatch";
+        case BIO_ERR_MODEL_LOAD: return "model load/compile failed";
+        case BIO_ERR_MANIFEST_TRUNCATED: return "manifest buffer too small";
+        case BIO_ERR_CHANNEL_MISMATCH: return "activation channel count mismatch";
+        case BIO_ERR_STALE_FRAME: return "stale/out-of-order/rejected frame";
+        case BIO_ERR_NO_STATE: return "no state produced yet";
+        case BIO_ERR_SERIALIZE: return "serialize/restore failed";
+        case BIO_ERR_NUMERICAL: return "numerical/invalid state";
+        case BIO_ERR_NOT_RUNNING: return "runtime not running";
+        default: return "internal error";
+    }
+}
+
+BIOMECH_API BioHandle* bio_create(const BioConfig* config, int* out_status) {
+    if (out_status) *out_status = BIO_ERR_INVALID_ARGUMENT;
+    if (!config) return nullptr;
+    if (config->abi_version_major != BIOMECH_ABI_VERSION_MAJOR) {
+        if (out_status) *out_status = BIO_ERR_ABI_MISMATCH;
+        return nullptr;
+    }
+    if ((config->model_xml_path == nullptr) == (config->model_mjb_path == nullptr)) {
+        return nullptr; // need exactly one
+    }
+
+    try {
+        int status = BIO_OK;
+        auto rt = Runtime::create(*config, &status);
+        if (!rt) {
+            if (out_status) *out_status = status;
+            return nullptr;
+        }
+        auto* h = new BioHandle{std::move(rt)};
+        if (out_status) *out_status = BIO_OK;
+        return h;
+    } catch (const std::bad_alloc&) {
+        if (out_status) *out_status = BIO_ERR_INTERNAL;
+        return nullptr;
+    } catch (...) {
+        if (out_status) *out_status = BIO_ERR_INTERNAL;
+        return nullptr;
+    }
+}
+
+BIOMECH_API int bio_get_manifest(BioHandle* h, char* buffer, size_t* size) {
+    if (!h || !size) return BIO_ERR_INVALID_ARGUMENT;
+    const std::string& m = h->rt->manifest_json();
+    const size_t needed = m.size() + 1; // include NUL
+    if (!buffer) {
+        *size = needed;
+        return BIO_OK;
+    }
+    if (*size < needed) {
+        *size = needed;
+        return BIO_ERR_MANIFEST_TRUNCATED;
+    }
+    std::memcpy(buffer, m.data(), m.size());
+    buffer[m.size()] = '\0';
+    *size = needed;
+    return BIO_OK;
+}
+
+BIOMECH_API int bio_submit_activation(BioHandle* h, const BioActivationFrame* frame) {
+    if (!h || !frame) return BIO_ERR_INVALID_ARGUMENT;
+    return h->rt->submit_activation(*frame);
+}
+
+BIOMECH_API int bio_poll_state(BioHandle* h, BioStateFrame* frame) {
+    if (!h || !frame) return BIO_ERR_INVALID_ARGUMENT;
+    return h->rt->poll_state(*frame);
+}
+
+BIOMECH_API int bio_reset(BioHandle* h, const BioResetOptions* options) {
+    if (!h) return BIO_ERR_INVALID_ARGUMENT;
+    return h->rt->reset(options);
+}
+
+BIOMECH_API int bio_save_state(BioHandle* h, BioSerializedState* state) {
+    if (!h || !state) return BIO_ERR_INVALID_ARGUMENT;
+    return h->rt->save_state(*state);
+}
+
+BIOMECH_API int bio_restore_state(BioHandle* h, const BioSerializedState* state) {
+    if (!h || !state) return BIO_ERR_INVALID_ARGUMENT;
+    return h->rt->restore_state(*state);
+}
+
+BIOMECH_API void bio_destroy(BioHandle* h) {
+    delete h; // ~Runtime stops and joins the sim thread
+}
+
+} // extern "C"

@@ -1,0 +1,1 @@
+<mujoco model="cyc"><include file="b.xml"/><worldbody><body name="ba"><geom name="g" type="sphere" size="0.05"/></body></worldbody></mujoco>

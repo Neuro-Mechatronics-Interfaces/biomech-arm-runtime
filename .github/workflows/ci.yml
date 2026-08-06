@@ -1,0 +1,52 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  # MuJoCo-free gate: verifies the lock-free transport primitives on every push.
+  # Fast and requires no vendored dependencies.
+  transport-tests:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Install Ninja
+        run: choco install ninja -y
+      - name: Configure (transport tests only)
+        run: cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DBIOMECH_TRANSPORT_TESTS_ONLY=ON
+      - name: Build
+        run: cmake --build build/ci
+      - name: Test
+        run: ctest --test-dir build/ci --output-on-failure
+
+  # Full build gate. Requires a verified MuJoCo pin (MUJOCO_SHA256 set in
+  # versions.lock); until then this job is expected to stop at the bootstrap
+  # verification step. Reconstructs everything from a clean checkout, satisfying
+  # the Phase 8 CI requirement once source/patched builds are added.
+  full-build:
+    runs-on: windows-2022
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Install CMake + Ninja
+        run: choco install ninja cmake -y
+      - name: Fetch pinned MuJoCo
+        run: pwsh tools/bootstrap/fetch_mujoco.ps1
+      - name: Configure
+        run: cmake --preset windows-prebuilt-release-msvc
+      - name: Build
+        run: cmake --build --preset windows-prebuilt-release-msvc
+      - name: Test (C++)
+        run: ctest --test-dir build/windows-prebuilt-release-msvc --output-on-failure
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Model-packager tests
+        run: |
+          pip install -r tools/model_packager/requirements.txt
+          $env:PATH = "$PWD\build\windows-prebuilt-release-msvc\bin;$env:PATH"
+          python -m pytest tests/model_packager -q

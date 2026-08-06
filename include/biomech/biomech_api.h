@@ -1,0 +1,315 @@
+/* ============================================================================
+ * biomech_api.h  --  Stable C ABI for the biomechanical arm runtime.
+ *
+ * This header is THE stable product. Everything else in the repository
+ * (MyoSuite, model conversion, renderers, Python/Rust bindings, EMG decoding)
+ * is a replaceable layer around this ABI.
+ *
+ * Design rules:
+ *   - Plain C ABI. Usable from C, C++, Rust, Python (ctypes/cffi).
+ *   - No MuJoCo types are exposed. Downstream code is never tied to a
+ *     particular mjModel/mjData struct layout.
+ *   - The physics runtime knows nothing about electrodes, features, decoders,
+ *     or calibration. Its input is model actuator EXCITATION, not raw EMG.
+ *   - Per-frame communication uses dense arrays, not strings. Names are
+ *     resolved to indices exactly once, at initialization, and reported
+ *     through the JSON manifest (bio_get_manifest).
+ *
+ * ABI stability: additive changes only within a major version. The layout of
+ * every struct below is frozen for a given BIOMECH_ABI_VERSION_MAJOR. New
+ * fields are appended and gated behind a larger BIOMECH_ABI_VERSION_MINOR and
+ * a struct-size field where present.
+ * ============================================================================ */
+#ifndef BIOMECH_API_H
+#define BIOMECH_API_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#if defined(_WIN32)
+#  if defined(BIOMECH_BUILD_DLL)
+#    define BIOMECH_API __declspec(dllexport)
+#  elif defined(BIOMECH_USE_DLL)
+#    define BIOMECH_API __declspec(dllimport)
+#  else
+#    define BIOMECH_API
+#  endif
+#else
+#  define BIOMECH_API __attribute__((visibility("default")))
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* --------------------------------------------------------------------------
+ * Versioning
+ * -------------------------------------------------------------------------- */
+#define BIOMECH_ABI_VERSION_MAJOR 0
+#define BIOMECH_ABI_VERSION_MINOR 1
+#define BIOMECH_ABI_VERSION_PATCH 0
+
+/* Returns the ABI version the loaded library was built with, packed as
+ * (major << 16) | (minor << 8) | patch. Callers compare the major against
+ * BIOMECH_ABI_VERSION_MAJOR before using any other entry point. */
+BIOMECH_API uint32_t bio_abi_version(void);
+
+/* Human-readable build string, e.g. "biomech 0.1.0 (mujoco 3.2.6, clang-cl)".
+ * Never NULL; owned by the library; valid for the process lifetime. */
+BIOMECH_API const char* bio_build_string(void);
+
+/* --------------------------------------------------------------------------
+ * Status codes. All int-returning functions return BIO_OK (0) on success and a
+ * negative BioStatus otherwise. bio_status_string() maps a code to text.
+ * -------------------------------------------------------------------------- */
+typedef enum BioStatus {
+    BIO_OK                     =  0,
+    BIO_ERR_INVALID_ARGUMENT   = -1,  /* NULL pointer, bad size, out of range   */
+    BIO_ERR_ABI_MISMATCH       = -2,  /* config->abi_version_major mismatch     */
+    BIO_ERR_MODEL_LOAD         = -3,  /* MJCF/MJB failed to load or compile     */
+    BIO_ERR_MANIFEST_TRUNCATED = -4,  /* provided buffer too small; *size set   */
+    BIO_ERR_CHANNEL_MISMATCH   = -5,  /* activation channel_count != model      */
+    BIO_ERR_STALE_FRAME        = -6,  /* sequence not increasing / too old      */
+    BIO_ERR_NO_STATE           = -7,  /* poll before any snapshot produced      */
+    BIO_ERR_SERIALIZE          = -8,  /* save/restore buffer or version problem */
+    BIO_ERR_NUMERICAL          = -9,  /* mjWarning / NaN / diverged state       */
+    BIO_ERR_NOT_RUNNING        = -10, /* handle stopped or never started        */
+    BIO_ERR_INTERNAL           = -11
+} BioStatus;
+
+/* Never NULL; static storage. */
+BIOMECH_API const char* bio_status_string(int status);
+
+/* --------------------------------------------------------------------------
+ * Policies
+ * -------------------------------------------------------------------------- */
+
+/* What to do with excitation values outside [minimum, maximum]. */
+typedef enum BioClampPolicy {
+    BIO_CLAMP_TO_RANGE     = 0,  /* clamp each channel into its declared range  */
+    BIO_REJECT_FRAME       = 1   /* drop the whole frame; increment dropped ctr */
+} BioClampPolicy;
+
+/* What to do when no fresh activation frame has arrived. The default safe
+ * behavior HOLDS the last activation for a short grace period, then DECAYS
+ * toward zero. */
+typedef enum BioMissingInputPolicy {
+    BIO_MISSING_HOLD_THEN_DECAY = 0, /* default: hold grace_ms, then exp decay  */
+    BIO_MISSING_HOLD            = 1, /* hold last activation indefinitely        */
+    BIO_MISSING_DECAY           = 2, /* decay toward zero immediately            */
+    BIO_MISSING_ZERO            = 3  /* snap to zero immediately                 */
+} BioMissingInputPolicy;
+
+/* --------------------------------------------------------------------------
+ * Configuration passed to bio_create.
+ * -------------------------------------------------------------------------- */
+typedef struct BioConfig {
+    /* Set to sizeof(BioConfig) by the caller so the library can detect the
+     * caller's struct version. */
+    uint32_t struct_size;
+    /* Must equal BIOMECH_ABI_VERSION_MAJOR or bio_create returns
+     * BIO_ERR_ABI_MISMATCH. */
+    uint32_t abi_version_major;
+
+    /* Exactly one of model_xml_path / model_mjb_path must be non-NULL. Paths
+     * are UTF-8. An .mjb is a compiled model tied to the pinned MuJoCo version;
+     * an .xml is a self-contained packaged MJCF (see tools/model_packager). */
+    const char* model_xml_path;
+    const char* model_mjb_path;
+
+    /* Physics timestep in seconds. 0 => use the model's own <option timestep>.
+     * Typical target is 0.001-0.002 s. */
+    double physics_timestep_s;
+
+    /* Number of physics substeps per published state snapshot. With a 2 ms
+     * timestep and substeps_per_frame = 5, one snapshot covers a 10 ms
+     * activation interval. 0 => default of 5. */
+    uint32_t substeps_per_frame;
+
+    /* Input handling. */
+    BioClampPolicy        clamp_policy;
+    BioMissingInputPolicy missing_input_policy;
+    /* Grace period (ms) for BIO_MISSING_HOLD_THEN_DECAY before decay begins.
+     * 0 => default of 30 ms. */
+    double missing_grace_ms;
+    /* Exponential decay time constant (ms) toward zero. 0 => default of 50 ms. */
+    double missing_decay_tau_ms;
+    /* A frame whose source_time_ns is older than this many ms relative to the
+     * newest accepted frame is discarded as stale. 0 => default of 200 ms. */
+    double stale_threshold_ms;
+
+    /* If nonzero, the runtime starts its simulation thread immediately on
+     * create. If zero, it starts paused and steps only after bio_reset with
+     * start=1 (useful for deterministic replay setup). */
+    uint32_t start_running;
+
+    /* If nonzero, qacc is included in every state snapshot (costs a copy). */
+    uint32_t emit_qacc;
+
+    /* Reserved for future additive fields; must be zeroed by the caller. */
+    uint32_t reserved[8];
+} BioConfig;
+
+/* --------------------------------------------------------------------------
+ * Activation input.
+ *
+ * The runtime treats `excitation` as MuJoCo actuator control (mjData.ctrl) for
+ * the model's muscle actuators. In direct-muscle mode there is one channel per
+ * muscle actuator; in mapped mode an upstream synergy mapper has already
+ * expanded a low-dimensional command into per-muscle excitation before it
+ * reaches here. The runtime does not distinguish the two.
+ *
+ * Semantics enforced by bio_submit_activation:
+ *   - `sequence` must strictly increase; equal/lower sequences are dropped.
+ *   - Out-of-order or stale (by source_time_ns) frames are dropped.
+ *   - Values are clamped or the frame is rejected per BioClampPolicy.
+ *   - The time the frame is actually applied to mjData.ctrl is recorded and
+ *     surfaced in the next StateFrame (applied_wall_ns / input_age_ns).
+ * -------------------------------------------------------------------------- */
+typedef struct BioActivationFrame {
+    uint64_t       sequence;        /* strictly increasing per stream          */
+    int64_t        source_time_ns;  /* upstream capture time, CLOCK epoch       */
+    uint32_t       channel_count;   /* must equal manifest activation count     */
+    uint32_t       _pad;
+    const float*   excitation;      /* channel_count values, normally [0,1]     */
+    const uint8_t* validity_mask;   /* optional; channel_count bytes, 0 = hold  */
+} BioActivationFrame;
+
+/* --------------------------------------------------------------------------
+ * State output.
+ *
+ * bio_poll_state fills a caller-provided BioStateFrame. The array pointers it
+ * sets BORROW runtime-internal storage that stays valid only until the NEXT
+ * bio_poll_state call on the same handle. Copy anything you need to keep.
+ *
+ * All arrays are dense; index-to-joint / index-to-muscle mappings, units,
+ * reference frames, and coordinate conventions are published once via
+ * bio_get_manifest and documented in docs/state_fields.md.
+ * -------------------------------------------------------------------------- */
+typedef struct BioStateFrame {
+    uint32_t struct_size;           /* set by caller to sizeof(BioStateFrame)  */
+    uint32_t flags;                 /* BioStateFlags bitfield                    */
+
+    /* Provenance / timing (all nanoseconds unless noted). */
+    uint64_t applied_sequence;      /* input sequence most recently applied     */
+    int64_t  input_source_time_ns;  /* source_time_ns of that input             */
+    int64_t  applied_wall_ns;       /* when it was written to ctrl              */
+    int64_t  sim_time_ns;           /* physics clock (integer ns of sim time)   */
+    double   sim_time_s;            /* physics clock in seconds (mjData.time)   */
+    int64_t  produced_wall_ns;      /* when this snapshot was produced          */
+    int64_t  input_age_ns;          /* produced_wall_ns - input_source_time_ns  */
+
+    /* Counters (monotonic since last reset). */
+    uint64_t frame_index;           /* snapshot counter                         */
+    uint64_t dropped_input_count;   /* stale/out-of-order/rejected frames       */
+    uint64_t output_overrun_count;  /* snapshots the consumer failed to poll    */
+    uint64_t deadline_miss_count;   /* physics steps that missed their deadline */
+    uint64_t numerical_warning_count;
+
+    /* Core kinematic/dynamic state. Pointers borrow internal storage. */
+    const double* qpos;             uint32_t qpos_count;   /* generalized pos   */
+    const double* qvel;             uint32_t qvel_count;   /* generalized vel   */
+    const double* qacc;             uint32_t qacc_count;   /* 0 unless emit_qacc*/
+
+    const float*  ctrl;             uint32_t ctrl_count;   /* last excitation    */
+    const double* act;              uint32_t act_count;    /* muscle activation  */
+    const double* actuator_force;   uint32_t actuator_force_count;
+    const double* qfrc_actuator;    uint32_t qfrc_actuator_count; /* joint torque*/
+    const double* ten_length;       uint32_t ten_length_count;
+    const double* ten_velocity;     uint32_t ten_velocity_count;
+
+    /* Selected Cartesian poses: 7 doubles per site (px,py,pz, qw,qx,qy,qz),
+     * world frame. Which sites are included is fixed at create time and listed
+     * in the manifest (palm, wrist, fingertips). */
+    const double* site_pose;        uint32_t site_pose_count;   /* = 7 * nsite  */
+    /* Selected Cartesian velocities: 6 doubles per site (vx,vy,vz, wx,wy,wz). */
+    const double* site_vel;         uint32_t site_vel_count;    /* = 6 * nsite  */
+
+    /* Contact-force summaries at configured sites (fingertips, palm):
+     * 3 doubles per site (fx,fy,fz) resolved in world frame. */
+    const double* contact_force;    uint32_t contact_force_count; /* = 3 * nsite*/
+
+    /* Raw configured MuJoCo sensor outputs (mjData.sensordata), passthrough. */
+    const double* sensordata;       uint32_t sensordata_count;
+} BioStateFrame;
+
+typedef enum BioStateFlags {
+    BIO_STATE_VALID          = 1u << 0, /* snapshot is well-formed              */
+    BIO_STATE_MISSING_INPUT  = 1u << 1, /* holding/decaying (no fresh input)    */
+    BIO_STATE_DECAYING       = 1u << 2, /* actively decaying toward zero        */
+    BIO_STATE_NUMERICAL_WARN = 1u << 3, /* an mjWarning fired this interval     */
+    BIO_STATE_DIVERGED       = 1u << 4  /* NaN/Inf detected; sim halted         */
+} BioStateFlags;
+
+/* --------------------------------------------------------------------------
+ * Reset / serialization
+ * -------------------------------------------------------------------------- */
+typedef struct BioResetOptions {
+    uint32_t struct_size;
+    /* If nonzero, reset to the model keyframe of this index; else to qpos0. */
+    uint32_t use_keyframe;
+    uint32_t keyframe_index;
+    /* Start (1) or leave paused (0) after reset. */
+    uint32_t start;
+    /* Zero all counters (dropped/overrun/deadline/warnings). */
+    uint32_t clear_counters;
+    uint32_t reserved[3];
+} BioResetOptions;
+
+/* Opaque, versioned serialized state. Obtain the required size by calling
+ * bio_save_state with data=NULL; the library sets *size. Then allocate and call
+ * again. The blob embeds the model hash and MuJoCo version; bio_restore_state
+ * refuses a blob whose hash/version does not match the running model. */
+typedef struct BioSerializedState {
+    uint32_t struct_size;
+    uint32_t format_version;
+    uint8_t* data;      /* caller-owned buffer, or NULL to query size */
+    size_t   size;      /* in: capacity; out: bytes needed/written    */
+} BioSerializedState;
+
+/* --------------------------------------------------------------------------
+ * Opaque handle + lifecycle
+ * -------------------------------------------------------------------------- */
+typedef struct BioHandle BioHandle;
+
+/* Create a runtime: load the model, resolve activation channel names to
+ * actuator indices, allocate mjData, and (if start_running) launch the
+ * simulation thread. Returns NULL on failure; pass a non-NULL out_status to
+ * learn why. */
+BIOMECH_API BioHandle* bio_create(const BioConfig* config, int* out_status);
+
+/* Serialize the immutable model/channel/state-field manifest as UTF-8 JSON into
+ * `buffer`. On entry *size is the buffer capacity; on return it is the number of
+ * bytes written (or, if BIO_ERR_MANIFEST_TRUNCATED, the size required including
+ * the NUL). Pass buffer=NULL to query the size. */
+BIOMECH_API int bio_get_manifest(BioHandle* h, char* buffer, size_t* size);
+
+/* Enqueue an activation frame (non-blocking, lock-free). The frame's arrays are
+ * copied; the caller may reuse its buffers immediately. Returns BIO_OK if
+ * enqueued, BIO_ERR_STALE_FRAME if dropped by sequence/staleness policy, or
+ * BIO_ERR_CHANNEL_MISMATCH. */
+BIOMECH_API int bio_submit_activation(BioHandle* h, const BioActivationFrame* frame);
+
+/* Copy the latest published state snapshot into *frame (borrowing internal
+ * storage until the next poll on this handle). Returns BIO_ERR_NO_STATE if no
+ * snapshot exists yet. Non-blocking. */
+BIOMECH_API int bio_poll_state(BioHandle* h, BioStateFrame* frame);
+
+/* Reset simulation state (thread-safe; the sim thread applies it at a step
+ * boundary). Pass NULL for default options (reset to qpos0, keep running
+ * state, clear counters). */
+BIOMECH_API int bio_reset(BioHandle* h, const BioResetOptions* options);
+
+/* Save / restore full physics state for deterministic replay and checkpoints. */
+BIOMECH_API int bio_save_state(BioHandle* h, BioSerializedState* state);
+BIOMECH_API int bio_restore_state(BioHandle* h, const BioSerializedState* state);
+
+/* Stop the simulation thread (if any), free mjData/mjModel, and destroy the
+ * handle. Safe to call with NULL. */
+BIOMECH_API void bio_destroy(BioHandle* h);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+
+#endif /* BIOMECH_API_H */

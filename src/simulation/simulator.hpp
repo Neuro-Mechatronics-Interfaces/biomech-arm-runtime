@@ -1,0 +1,101 @@
+// simulator.hpp -- single-threaded physics stepping logic. Owns mjData, applies
+// activation input (with clamp / missing-input policy), advances a fixed number
+// of MuJoCo substeps per frame, and extracts one StateSnapshot per frame.
+//
+// This class contains NO threading and NO timing: the runtime thread drives it.
+// That keeps the physics logic testable and the timing policy in one place.
+#ifndef BIOMECH_SIM_SIMULATOR_HPP
+#define BIOMECH_SIM_SIMULATOR_HPP
+
+#include <cstdint>
+#include <vector>
+
+#include "biomech/biomech_api.h"
+#include "simulation/model.hpp"
+#include "state/state_snapshot.hpp"
+#include "transport/spsc_ring.hpp"
+
+struct mjData_;
+typedef struct mjData_ mjData;
+
+namespace biomech::sim {
+
+struct SimConfig {
+    uint32_t substeps_per_frame = 5;
+    BioClampPolicy clamp_policy = BIO_CLAMP_TO_RANGE;
+    BioMissingInputPolicy missing_policy = BIO_MISSING_HOLD_THEN_DECAY;
+    double missing_grace_ms = 30.0;
+    double missing_decay_tau_ms = 50.0;
+    double stale_threshold_ms = 200.0;
+    bool emit_qacc = false;
+};
+
+class Simulator {
+public:
+    // Borrows `model` and the input `ring` (both owned by the runtime).
+    Simulator(Model& model, transport::SpscActivationRing& ring, const SimConfig& cfg,
+              std::string& error);
+    ~Simulator();
+    Simulator(const Simulator&) = delete;
+    Simulator& operator=(const Simulator&) = delete;
+
+    // Reset physics state. If keyframe_index >= 0 reset to that keyframe, else to
+    // qpos0. When clear_counters is true the running counters are zeroed.
+    void reset(int keyframe_index, bool clear_counters);
+
+    // Fill `out` from the CURRENT physics state without stepping. Used to publish
+    // an initial snapshot right after reset so bio_poll_state works immediately.
+    void snapshot_only(int64_t now_ns, state::StateSnapshot& out);
+
+    // Advance one frame (substeps_per_frame mj_steps) and fill `out`. `now_ns` is
+    // the wall clock used to timestamp the snapshot and compute input age.
+    // Returns false if the state diverged (NaN/Inf); the snapshot still carries
+    // the diverged flag so callers can react.
+    bool run_frame(int64_t now_ns, state::StateSnapshot& out);
+
+    const state::Dims& dims() const { return model_.dims(); }
+    state::Counters counters() const { return counters_; }
+
+    // Full-state (de)serialization for checkpoint / deterministic replay.
+    // Returns required size; if buf is non-null and cap is large enough, writes.
+    size_t serialize(uint8_t* buf, size_t cap) const;
+    bool deserialize(const uint8_t* buf, size_t size);
+
+    // Report a consumer overrun (a produced snapshot the poller never fetched).
+    void note_output_overrun() { ++counters_.output_overrun; }
+    // Report a physics-loop deadline miss (frame took longer than its period).
+    void note_deadline_miss() { ++counters_.deadline_miss; }
+
+private:
+    void apply_activation(int64_t now_ns);
+    void write_ctrl_to_data();
+
+    Model& model_;
+    transport::SpscActivationRing& ring_;
+    SimConfig cfg_;
+    mjData* d_ = nullptr;
+
+    // Current excitation applied to mjData.ctrl (double precision internally).
+    std::vector<double> excitation_;
+    std::vector<uint8_t> last_validity_;
+
+    // Input provenance for the most recently applied fresh frame.
+    uint64_t applied_sequence_ = 0;
+    bool have_applied_ = false;
+    int64_t input_source_time_ns_ = 0;
+    int64_t applied_wall_ns_ = 0;
+    int64_t last_fresh_wall_ns_ = 0;
+    int64_t newest_source_time_ns_ = 0; // for staleness comparison
+
+    // Scratch record drained from the ring (avoids per-frame allocation).
+    transport::ActivationRecord scratch_;
+
+    state::Counters counters_;
+    uint64_t frame_index_ = 0;
+    bool diverged_ = false;
+    int last_warning_total_ = 0;
+};
+
+} // namespace biomech::sim
+
+#endif // BIOMECH_SIM_SIMULATOR_HPP

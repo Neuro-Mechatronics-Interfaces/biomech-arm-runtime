@@ -1,0 +1,28 @@
+biomech-arm-runtime
+Copyright (c) 2026 biomech-arm-runtime contributors
+
+This product bundles or builds upon the following third-party components. Their
+original copyright notices and Apache-2.0 license terms are retained.
+
+--------------------------------------------------------------------------------
+MuJoCo
+  Copyright DeepMind Technologies Limited.
+  Licensed under the Apache License, Version 2.0.
+  https://github.com/google-deepmind/mujoco
+  Used as the physics engine (via its public C API), either as prebuilt Windows
+  binaries or as a vendored source tree.
+
+--------------------------------------------------------------------------------
+MyoSuite model assets (MyoHand / MyoArm / MyoArmNoHandMuscles) and the underlying
+SimHive model hierarchy
+  Copyright the MyoSuite authors.
+  Licensed under the Apache License, Version 2.0.
+  https://github.com/MyoHub/myosuite
+  Used solely as a source of biomechanical MJCF models and their mesh/texture
+  assets. The MyoSuite Python environment stack is NOT a runtime dependency of
+  this project. Model files that self-identify as Apache-licensed retain that
+  header when packaged by tools/model_packager.
+
+--------------------------------------------------------------------------------
+A full copy of the Apache License, Version 2.0 is available at
+  http://www.apache.org/licenses/LICENSE-2.0

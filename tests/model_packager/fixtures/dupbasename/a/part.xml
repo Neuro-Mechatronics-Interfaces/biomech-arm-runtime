@@ -1,0 +1,6 @@
+<mujoco>
+  <body name="pa" pos="0 0 0">
+    <joint name="ja" type="hinge" axis="0 0 1"/>
+    <geom name="ga" type="sphere" size="0.03"/>
+  </body>
+</mujoco>

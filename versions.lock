@@ -1,0 +1,25 @@
+# Pinned dependency versions for reproducible builds.
+# Consumed by tools/bootstrap/fetch_mujoco.ps1 and CI.
+#
+# NOTE: the MuJoCo version and hash below are placeholders that MUST be verified
+# before first use. The bootstrap script downloads the archive, prints its computed
+# SHA256, and refuses to proceed unless it matches MUJOCO_SHA256. Set the hash from
+# the printed value only after you have confirmed the release authenticity.
+
+MUJOCO_VERSION=3.2.6
+MUJOCO_RELEASE_TAG=3.2.6
+# Windows x86-64 prebuilt archive published on the MuJoCo GitHub releases page.
+MUJOCO_WINDOWS_ARCHIVE=mujoco-3.2.6-windows-x86_64.zip
+MUJOCO_WINDOWS_URL=https://github.com/google-deepmind/mujoco/releases/download/3.2.6/mujoco-3.2.6-windows-x86_64.zip
+# TO BE VERIFIED — see note above. Empty means "unverified".
+MUJOCO_SHA256=2569c36bedff84e7df689b87f7eaba1e0bd5befced5917aae39f7f4cda86be6f
+
+# MyoSuite is a source-of-model dependency only (not a runtime dependency).
+# Pin an exact commit because MyoSuite is under active development.
+MYOSUITE_REPO=https://github.com/MyoHub/myosuite
+MYOSUITE_COMMIT=PIN_ME
+# The model-assets (simhive) submodule commit used by the pinned MyoSuite commit.
+MYOSUITE_SIMHIVE_COMMIT=PIN_ME
+
+# Python tooling (Phase 2) uses the current official MuJoCo package, NOT mujoco-py.
+PYTHON_MUJOCO_PACKAGE=mujoco==3.2.6

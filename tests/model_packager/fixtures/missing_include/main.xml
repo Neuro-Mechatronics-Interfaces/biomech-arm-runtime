@@ -1,0 +1,4 @@
+<mujoco model="mi">
+  <include file="does_not_exist.xml"/>
+  <worldbody><body name="x"><geom name="gx" type="sphere" size="0.05"/></body></worldbody>
+</mujoco>

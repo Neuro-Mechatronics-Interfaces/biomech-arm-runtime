@@ -1,0 +1,13 @@
+<!-- Test fixture. License header preserved on purpose. -->
+<mujoco model="simple">
+  <compiler angle="radian"/>
+  <worldbody>
+    <body name="link" pos="0 0 0">
+      <joint name="hinge" type="hinge" axis="0 0 1"/>
+      <geom name="g" type="capsule" size="0.02 0.1" fromto="0 0 0 0 0 0.2"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <motor name="m" joint="hinge" gear="1"/>
+  </actuator>
+</mujoco>

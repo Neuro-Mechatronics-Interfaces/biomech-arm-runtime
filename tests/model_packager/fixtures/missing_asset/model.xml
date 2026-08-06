@@ -1,0 +1,4 @@
+<mujoco model="ma">
+  <asset><mesh name="nope" file="ghost.obj"/></asset>
+  <worldbody><body name="x"><freejoint/><geom name="gx" type="mesh" mesh="nope"/></body></worldbody>
+</mujoco>

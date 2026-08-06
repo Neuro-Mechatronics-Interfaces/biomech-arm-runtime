@@ -1,0 +1,27 @@
+# Build output
+/build/
+/out/
+*.obj
+*.pdb
+*.ilk
+*.exp
+
+# Vendored, fetched-by-bootstrap dependencies (not committed)
+/vendor/mujoco/
+/vendor/myosuite/
+
+# Packaged / generated models (regenerate with tools/model_packager)
+/models/packaged/
+/models/manifests/*.generated.json
+*.mjb
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+/tools/**/*.egg-info/
+
+# Editor
+.vs/
+.vscode/
+*.user

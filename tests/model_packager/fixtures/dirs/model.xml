@@ -1,0 +1,8 @@
+<mujoco model="dirs">
+  <compiler meshdir="m" texturedir="t"/>
+  <asset>
+    <mesh name="mm" file="mesh.obj"/>
+    <texture name="tt" type="2d" file="tex.png"/>
+  </asset>
+  <worldbody><body name="x"><geom name="gx" type="sphere" size="0.05"/></body></worldbody>
+</mujoco>

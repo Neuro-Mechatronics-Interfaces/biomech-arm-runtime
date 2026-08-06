@@ -1,0 +1,67 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 24, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "BIOMECH_BUILD_APPS": "ON",
+        "BIOMECH_BUILD_TESTS": "ON"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      }
+    },
+    {
+      "name": "windows-prebuilt-release-msvc",
+      "displayName": "Windows / prebuilt MuJoCo / MSVC Release (default, recommended)",
+      "description": "DEFAULT Windows preset. Links the official prebuilt mujoco.dll/mujoco.lib fetched into vendor/mujoco, using MSVC cl.exe. Run from a VS developer environment (vcvars64 / x64 Native Tools).",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "cl",
+        "CMAKE_CXX_COMPILER": "cl",
+        "BIOMECH_MUJOCO_FROM_SOURCE": "OFF"
+      }
+    },
+    {
+      "name": "windows-prebuilt-release",
+      "displayName": "Windows / prebuilt MuJoCo / clang-cl Release (optional, faster)",
+      "description": "Optional performance-oriented preset. Requires the 'C++ Clang tools for Windows' VS component (clang-cl); MuJoCo docs cite better Windows performance with Clang. Falls back to the MSVC preset if clang-cl is not installed.",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang-cl",
+        "CMAKE_CXX_COMPILER": "clang-cl",
+        "BIOMECH_MUJOCO_FROM_SOURCE": "OFF"
+      }
+    },
+    {
+      "name": "windows-source-release",
+      "displayName": "Windows / vendored MuJoCo source / clang-cl Release",
+      "description": "Builds the vendored MuJoCo source tree (submodule pinned to a release tag).",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang-cl",
+        "CMAKE_CXX_COMPILER": "clang-cl",
+        "BIOMECH_MUJOCO_FROM_SOURCE": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "windows-prebuilt-release",      "configurePreset": "windows-prebuilt-release" },
+    { "name": "windows-prebuilt-release-msvc", "configurePreset": "windows-prebuilt-release-msvc" },
+    { "name": "windows-source-release",        "configurePreset": "windows-source-release" }
+  ],
+  "testPresets": [
+    {
+      "name": "windows-prebuilt-release",
+      "configurePreset": "windows-prebuilt-release",
+      "output": { "outputOnFailure": true }
+    }
+  ]
+}

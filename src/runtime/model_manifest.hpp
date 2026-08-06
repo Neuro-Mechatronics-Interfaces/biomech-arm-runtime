@@ -1,0 +1,36 @@
+// model_manifest.hpp -- the single, shared mjModel-introspection routine.
+//
+// Both the runtime (bio_get_manifest, via manifest.cpp) and the native model
+// packager's validator (tools/model_probe) build their model manifest from this
+// one function, so there is exactly one place that derives runtime-facing
+// mappings from an mjModel. It takes a raw const mjModel* and knows nothing
+// about the Model wrapper, so the packager can use it without the rest of the
+// runtime.
+#ifndef BIOMECH_RUNTIME_MODEL_MANIFEST_HPP
+#define BIOMECH_RUNTIME_MODEL_MANIFEST_HPP
+
+#include <cstdint>
+#include <string>
+
+struct mjModel_;
+typedef struct mjModel_ mjModel;
+
+namespace biomech::runtime {
+
+struct ModelManifestOptions {
+    std::string model_id = "biomech-model";
+    std::string model_display_name;  // optional; defaults to model_id if empty
+    std::string model_hash;          // caller-supplied source hash ("" if unknown)
+    uint32_t substeps_per_frame = 5;
+    bool emit_qacc = false;
+};
+
+// Serialize the model manifest (schema_version 2) as UTF-8 JSON. Includes counts,
+// activation channels with muscle/activation-state detection, joints, tendons,
+// sensors, sites, and the state-field dictionary. Index-to-name mappings are
+// stable and dense (MuJoCo id order).
+std::string build_model_manifest_json(const mjModel* m, const ModelManifestOptions& opt);
+
+} // namespace biomech::runtime
+
+#endif // BIOMECH_RUNTIME_MODEL_MANIFEST_HPP

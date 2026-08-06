@@ -1,0 +1,9 @@
+<mujoco model="dup">
+  <worldbody>
+    <include file="a/part.xml"/>
+    <include file="b/part.xml"/>
+  </worldbody>
+  <actuator>
+    <motor name="ma" joint="ja"/>
+  </actuator>
+</mujoco>
