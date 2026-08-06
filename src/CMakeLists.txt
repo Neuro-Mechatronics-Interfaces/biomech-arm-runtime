@@ -30,6 +30,21 @@ set_target_properties(biomech PROPERTIES
 # Copy mujoco.dll next to the biomech.dll (prebuilt mode only; no-op otherwise).
 biomech_copy_mujoco_runtime(biomech)
 
+# ---------------------------------------------------------------------------
+# biomech_portable -- MuJoCo-free helpers shared by the apps (replay, viewer):
+# the activation recording format, render-state interpolation, and the curated
+# output-profile resolver. Static so the apps link it directly; it has no window-
+# system or MuJoCo dependency, so it also compiles in the MuJoCo-free CI gate.
+# ---------------------------------------------------------------------------
+add_library(biomech_portable STATIC
+    replay/activation_recording.cpp
+    render/interpolate.cpp
+    runtime/output_profile.cpp)
+add_library(biomech::portable ALIAS biomech_portable)
+target_include_directories(biomech_portable PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_SOURCE_DIR}/include)
+
 install(TARGETS biomech
     RUNTIME DESTINATION bin
     LIBRARY DESTINATION lib

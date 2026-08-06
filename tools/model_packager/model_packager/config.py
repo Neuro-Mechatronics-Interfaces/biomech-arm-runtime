@@ -22,6 +22,16 @@ def load_aliases(config_path: Path | None = None) -> dict:
     return data.get("aliases", {})
 
 
+def profiles_for(alias: str | None, config_path: Path | None = None) -> dict:
+    """Return the output_profiles dict declared for `alias` in the config, or {}.
+    Explicit --entry runs (no alias) have no configured profiles."""
+    if not alias:
+        return {}
+    aliases = load_aliases(config_path)
+    info = aliases.get(alias, {})
+    return info.get("output_profiles", {}) or {}
+
+
 def source_root_from_env() -> Path | None:
     for var in ("MYOSUITE_ROOT", "MYOSUITE_MODEL_ROOT"):
         v = os.environ.get(var)

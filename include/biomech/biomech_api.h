@@ -46,7 +46,7 @@ extern "C" {
  * Versioning
  * -------------------------------------------------------------------------- */
 #define BIOMECH_ABI_VERSION_MAJOR 0
-#define BIOMECH_ABI_VERSION_MINOR 1
+#define BIOMECH_ABI_VERSION_MINOR 2
 #define BIOMECH_ABI_VERSION_PATCH 0
 
 /* Returns the ABI version the loaded library was built with, packed as
@@ -121,9 +121,23 @@ typedef struct BioConfig {
      * Typical target is 0.001-0.002 s. */
     double physics_timestep_s;
 
-    /* Number of physics substeps per published state snapshot. With a 2 ms
-     * timestep and substeps_per_frame = 5, one snapshot covers a 10 ms
-     * activation interval. 0 => default of 5. */
+    /* Simulated (and wall) time advanced per published state snapshot / consumed
+     * activation batch, in seconds. This is the activation+state cadence; the
+     * nominal value is 0.010 (100 Hz). The number of physics substeps is DERIVED
+     * from this and the model timestep (substeps ~= interval / timestep), so a
+     * 2 ms model runs 5 substeps and a 5 ms model runs 2 -- both advancing ~10 ms
+     * of simulated time per frame. Non-integer ratios are handled with a drift-
+     * free accumulator. 0 => default of 0.010 s (unless the legacy
+     * substeps_per_frame is set; see below). The model timestep must not exceed
+     * this interval or bio_create returns BIO_ERR_INVALID_ARGUMENT. */
+    double activation_interval_s;
+
+    /* LEGACY / override. Historically the fixed number of physics substeps per
+     * frame. Prefer activation_interval_s. If activation_interval_s is 0 and this
+     * is nonzero, the interval is taken as substeps_per_frame * timestep for
+     * backward compatibility. If activation_interval_s is set, this field is
+     * ignored for timing (the runtime reports the derived, rounded value in the
+     * manifest). 0 => derive from activation_interval_s. */
     uint32_t substeps_per_frame;
 
     /* Input handling. */
@@ -146,8 +160,10 @@ typedef struct BioConfig {
     /* If nonzero, qacc is included in every state snapshot (costs a copy). */
     uint32_t emit_qacc;
 
-    /* Reserved for future additive fields; must be zeroed by the caller. */
-    uint32_t reserved[8];
+    /* Reserved for future additive fields; must be zeroed by the caller.
+     * (Reduced from 8 to 6 when activation_interval_s consumed two slots; the
+     * struct size is unchanged so a zero-initialized caller stays compatible.) */
+    uint32_t reserved[6];
 } BioConfig;
 
 /* --------------------------------------------------------------------------
@@ -303,6 +319,23 @@ BIOMECH_API int bio_reset(BioHandle* h, const BioResetOptions* options);
 /* Save / restore full physics state for deterministic replay and checkpoints. */
 BIOMECH_API int bio_save_state(BioHandle* h, BioSerializedState* state);
 BIOMECH_API int bio_restore_state(BioHandle* h, const BioSerializedState* state);
+
+/* Deterministic, wall-clock-INDEPENDENT stepping for lockstep replay and
+ * regression tests (ABI minor 2). Synchronously advances the simulation by
+ * `frames` activation frames using an internal monotonic clock derived from
+ * simulated time (not the OS scheduler), publishing one state snapshot per frame
+ * through the same production stepping path (Simulator::run_frame) that the live
+ * thread uses -- so the clamp / missing-input / substep policy is identical.
+ *
+ * Only valid when the runtime is PAUSED (created with start_running=0, or reset
+ * with start=0); otherwise returns BIO_ERR_NOT_RUNNING so the live sim thread is
+ * never a second writer of mjData. Submit each frame's activation with
+ * bio_submit_activation before the corresponding bio_step_frame call. Returns
+ * BIO_OK, or BIO_ERR_NUMERICAL if the state diverged during stepping (the
+ * snapshot still carries BIO_STATE_DIVERGED). frames==0 is a no-op returning
+ * BIO_OK. This does not exist to replace the threaded loop; it is the lockstep
+ * entry point the wall-clock loop cannot provide. */
+BIOMECH_API int bio_step_frame(BioHandle* h, uint32_t frames);
 
 /* Stop the simulation thread (if any), free mjData/mjModel, and destroy the
  * handle. Safe to call with NULL. */

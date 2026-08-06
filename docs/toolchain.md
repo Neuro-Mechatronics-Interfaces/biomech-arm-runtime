@@ -64,6 +64,26 @@ model packager — see [`model_packaging.md`](model_packaging.md)).
 
 Outputs land in `build/<preset>/bin/`, with `biomech.dll` and `mujoco.dll` copied next to the apps.
 
+## Optional native viewer (GLFW)
+
+The GLFW/OpenGL viewer is off by default so headless builds need no window-system
+development files. Enable it with the dedicated preset (or the `-D` flag):
+
+```powershell
+cmake --preset windows-prebuilt-release-msvc-viewer
+cmake --build --preset windows-prebuilt-release-msvc-viewer
+```
+
+`cmake/glfw.cmake` prefers a system/vcpkg `glfw3` (`find_package`) and otherwise
+fetches GLFW pinned to `GLFW_VERSION` in [`versions.lock`](../versions.lock) (3.4,
+matching MuJoCo's own `simulate`). OpenGL comes from the system. Only this
+configuration pulls in GLFW; the server, benchmark, replay, probe, and tests never
+require it. On Windows `timeBeginPeriod`/`timeEndPeriod` are already paired in the
+runtime's `ScopedTimerResolution` (process-wide 1 ms timer resolution for the
+duration of the simulation thread); the viewer adds no further system-timer or
+power changes and needs no administrator privileges. See
+[`viewer_replay.md`](viewer_replay.md).
+
 ## Smoke test (once a model is packaged)
 
 ```powershell

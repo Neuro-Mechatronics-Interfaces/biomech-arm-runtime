@@ -29,6 +29,7 @@ bool all_finite(const double* v, int n) {
 Simulator::Simulator(Model& model, transport::SpscActivationRing& ring, const SimConfig& cfg,
                      std::string& error)
     : model_(model), ring_(ring), cfg_(cfg) {
+    stepper_.configure(cfg_.frame_interval_s, model_.timestep_s());
     d_ = mj_makeData(model_.handle());
     if (!d_) {
         error = "mj_makeData failed";
@@ -61,6 +62,7 @@ void Simulator::reset(int keyframe_index, bool clear_counters) {
     newest_source_time_ns_ = 0;
     diverged_ = false;
     last_warning_total_ = total_warnings(d_);
+    stepper_.reset(); // restart the substep accumulator with sim time (d_->time == 0)
     if (clear_counters) counters_ = state::Counters{};
 }
 
@@ -113,9 +115,10 @@ void Simulator::apply_activation(int64_t now_ns) {
 
     if (applied_fresh) return; // fresh input this frame
 
-    // Missing-input policy.
-    const double frame_dt_s =
-        static_cast<double>(cfg_.substeps_per_frame) * model_.timestep_s();
+    // Missing-input policy. The decay step is one activation interval of wall
+    // time (the cadence at which fresh input is expected), independent of how the
+    // interval is split into physics substeps.
+    const double frame_dt_s = cfg_.frame_interval_s;
     const double tau_s = (cfg_.missing_decay_tau_ms > 0 ? cfg_.missing_decay_tau_ms : 50.0) * 1e-3;
     const double decay = std::exp(-frame_dt_s / tau_s);
     const int64_t elapsed = have_applied_ ? (now_ns - last_fresh_wall_ns_) : INT64_MAX;
@@ -153,7 +156,11 @@ bool Simulator::run_frame(int64_t now_ns, state::StateSnapshot& out) {
     apply_activation(now_ns);
     write_ctrl_to_data();
 
-    for (uint32_t k = 0; k < cfg_.substeps_per_frame; ++k) {
+    // Number of physics steps for this frame is derived so that simulated time
+    // advanced per frame tracks the activation interval with no long-run drift,
+    // regardless of the model timestep (not a fixed substep count).
+    const uint32_t steps = stepper_.steps_for_next_frame();
+    for (uint32_t k = 0; k < steps; ++k) {
         mj_step(m, d_);
     }
 

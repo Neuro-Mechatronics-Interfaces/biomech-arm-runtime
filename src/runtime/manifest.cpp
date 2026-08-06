@@ -12,7 +12,8 @@ std::string build_manifest_json(const sim::Model& model, const sim::SimConfig& c
     ModelManifestOptions opt;
     opt.model_id = "biomech-model";
     opt.model_hash = model.model_hash();
-    opt.substeps_per_frame = cfg.substeps_per_frame;
+    opt.frame_interval_s = cfg.frame_interval_s;
+    opt.substeps_per_frame = 0; // derive from the interval (the real policy)
     opt.emit_qacc = cfg.emit_qacc;
     return build_model_manifest_json(model.handle(), opt);
 }

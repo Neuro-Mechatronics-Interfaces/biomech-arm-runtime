@@ -6,6 +6,72 @@ target_include_directories(test_transport PRIVATE
     ${CMAKE_SOURCE_DIR}/include)
 add_test(NAME transport COMMAND test_transport)
 
+# Substep-scheduler timing policy (Phase 3G). Header-only (no MuJoCo), so it also
+# runs in the MuJoCo-free CI gate alongside the transport tests.
+add_executable(test_substep_scheduler physics/test_substep_scheduler.cpp)
+target_include_directories(test_substep_scheduler PRIVATE
+    ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME substep_scheduler COMMAND test_substep_scheduler)
+
+# --- MuJoCo-free milestone modules (recording format, interpolation, output
+# profiles). Each compiles its required source directly into the test exe, so all
+# three build and run in the MuJoCo-free CI gate as well as the full build. -------
+
+# Activation recording format: round-trip, integrity/CRC, truncation, and
+# identity-mismatch rejection (Part F/H).
+add_executable(test_activation_recording
+    replay/test_activation_recording.cpp
+    ${CMAKE_SOURCE_DIR}/src/replay/activation_recording.cpp)
+target_include_directories(test_activation_recording PRIVATE
+    ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME activation_recording COMMAND test_activation_recording)
+
+# Render interpolation: scalar linear + quaternion slerp + fraction planner (Part C).
+add_executable(test_interpolate
+    render/test_interpolate.cpp
+    ${CMAKE_SOURCE_DIR}/src/render/interpolate.cpp)
+target_include_directories(test_interpolate PRIVATE
+    ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME interpolate COMMAND test_interpolate)
+
+# Curated output subsets: manifest parse + index-once resolution + subset copy (Part I).
+add_executable(test_output_profile
+    runtime/test_output_profile.cpp
+    ${CMAKE_SOURCE_DIR}/src/runtime/output_profile.cpp)
+target_include_directories(test_output_profile PRIVATE
+    ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME output_profile COMMAND test_output_profile)
+
+# Active biomechanical regression (Phase 3F): run the native lockstep physcheck
+# on a packaged model when it is present (packaged models are gitignored and
+# regenerated, so this is conditional rather than a hard dependency). Verified
+# sign: BIClong flexes r_elbow_flex (+angle); all 14 checks must pass.
+set(_elbow_xml ${CMAKE_SOURCE_DIR}/models/packaged/myoElbow/model/model.xml)
+if(EXISTS ${_elbow_xml})
+    add_test(NAME physcheck_myoElbow
+             COMMAND biomech_physcheck ${_elbow_xml}
+                     --agonist BIClong --antagonist TRIlong --joint r_elbow_flex)
+endif()
+
+# Real-model deterministic replay regression (Part H): record a short pulse to a
+# .bactr file, then replay it twice in lockstep and require bit-exact agreement.
+# Conditional on the myoElbow package being present (packages are gitignored and
+# regenerated) and on biomech_replay having been built (full, non-CI-gate build).
+set(_elbow_pkg ${CMAKE_SOURCE_DIR}/models/packaged/myoElbow)
+if(EXISTS ${_elbow_xml} AND BIOMECH_BUILD_APPS AND NOT BIOMECH_TRANSPORT_TESTS_ONLY)
+    add_test(NAME replay_record_myoElbow
+             COMMAND biomech_replay --model-package ${_elbow_pkg}
+                     --record ${CMAKE_CURRENT_BINARY_DIR}/myoElbow_pulse.bactr
+                     --lockstep --frames 200 --excite 0.3 --pulse-frames 60)
+    add_test(NAME replay_lockstep_myoElbow
+             COMMAND biomech_replay --model-package ${_elbow_pkg}
+                     --replay ${CMAKE_CURRENT_BINARY_DIR}/myoElbow_pulse.bactr
+                     --lockstep --compare --tol 0.0)
+    # The replay test depends on the recording produced by the record test.
+    set_tests_properties(replay_lockstep_myoElbow PROPERTIES DEPENDS replay_record_myoElbow)
+endif()
+
 # Additional test groups (api/physics/performance/replay) that exercise the full
 # runtime require a packaged model and the biomech library; they are added here
 # as they come online. Example scaffold (disabled until a model is packaged):

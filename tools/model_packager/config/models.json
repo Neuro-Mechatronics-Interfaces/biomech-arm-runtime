@@ -1,21 +1,57 @@
 {
-  "_comment": "Declarative alias table for the MyoSuite model progression. Entry paths are relative to the resolved source root (--source-root, else $MYOSUITE_ROOT / $MYOSUITE_MODEL_ROOT). These are the conventional MyoSuite simhive locations; adjust to match the pinned MyoSuite revision if its layout differs. Explicit --entry always overrides an alias.",
+  "_comment": "Declarative alias table for the MyoSuite model progression. Entry paths are relative to the resolved source root (--source-root, else $MYOSUITE_ROOT / $MYOSUITE_MODEL_ROOT). Verified against the pinned MyoSuite tree (versions.lock: MYOSUITE_COMMIT 94300995..., myo_sim 33f3ded9...). Explicit --entry always overrides an alias. Non-schema keys (base_entry, reduction, note, verified_*) are documentation only and ignored by the packager.",
   "aliases": {
     "myoElbow": {
       "entry": "myosuite/simhive/myo_sim/elbow/myoelbow_1dof6muscles.xml",
-      "display_name": "MyoElbow (1 DoF, 6 muscles)"
+      "display_name": "MyoElbow (1 DoF, 6 muscles)",
+      "verified_family": "elbow",
+      "note": "Neutral anatomical elbow entry. Includes the shared myosuite_scene (floor/logo/lights). physics timestep 0.002 s."
     },
     "myoHand": {
       "entry": "myosuite/simhive/myo_sim/hand/myohand.xml",
-      "display_name": "MyoHand"
+      "display_name": "MyoHand",
+      "verified_family": "hand",
+      "note": "Neutral anatomical hand entry (standalone, no manipulation object).",
+      "output_profiles": {
+        "online_emg_default": {
+          "sites": ["THtip", "IFtip", "MFtip", "RFtip", "LFtip", "R.Ulna_marker", "R.Radius_marker"],
+          "bodies": ["hand_root", "lunate", "firstmc", "radius"],
+          "include_qpos": true,
+          "include_qvel": true,
+          "include_ctrl": true,
+          "include_act": true,
+          "include_actuator_force": true,
+          "include_tendon_state": false,
+          "note": "Fingertip + wrist-landmark subset for an online EMG pipeline. There is no literal wrist/palm site: the radius/ulna markers act as wrist landmarks and the hand-root body gives palm pose. 'bodies' is an ordered candidate list for that hand-root body; the packager keeps whichever exists and validates the rest."
+        }
+      }
     },
     "myoArmNoHandMuscles": {
-      "entry": "myosuite/simhive/myo_sim/arm/myoarm_nohandmuscles.xml",
-      "display_name": "MyoArm (no hand muscles)"
+      "entry": "myosuite/simhive/myo_sim/arm/myoarm.xml",
+      "display_name": "MyoArm base (hand-muscle reduction applied via mjSpec at package time)",
+      "verified_family": "arm",
+      "base_entry": "myosuite/simhive/myo_sim/arm/myoarm.xml",
+      "reduction": "mjspec-edit-fn-arm-reaching",
+      "note": "MyoSuite exposes NO standalone myoarm_nohandmuscles.xml. The 'no hand muscles' variant is produced at runtime by MyoSuite's mjSpec edit_fn (myosuite/envs/myo/myoedits/__init__.py: edit_fn_arm_reaching), which detaches the digit muscles/joints and re-adds simplified digit bodies + an IFtip site. This alias currently points at the FULL arm base; the reduced static XML is generated separately (see tools/model_packager reduction step / docs). Do not treat a package built from this alias as the reduced model unless the reduction step ran."
     },
     "myoArm": {
       "entry": "myosuite/simhive/myo_sim/arm/myoarm.xml",
-      "display_name": "MyoArm (full)"
+      "display_name": "MyoArm (full)",
+      "verified_family": "arm",
+      "note": "Full right-arm+hand entry. Uses human_lowpoly_nohand.stl body geom + assets/myoarm_body.xml chain; includes shared scene.",
+      "output_profiles": {
+        "online_emg_default": {
+          "sites": ["THtip", "IFtip", "MFtip", "RFtip", "LFtip", "R.Shoulder_marker", "R.Elbow.Lateral_marker", "R.Elbow.Medial_marker", "R.Ulna_marker", "R.Radius_marker", "R.Forearm_marker"],
+          "bodies": ["hand_root", "lunate", "firstmc", "radius"],
+          "include_qpos": true,
+          "include_qvel": true,
+          "include_ctrl": true,
+          "include_act": true,
+          "include_actuator_force": true,
+          "include_tendon_state": false,
+          "note": "Full-arm fingertip + shoulder/elbow/forearm marker subset for an online EMG pipeline. Wrist landmarks use the radius/ulna markers; palm pose uses the hand-root body (candidate list validated at packaging)."
+        }
+      }
     }
   }
 }

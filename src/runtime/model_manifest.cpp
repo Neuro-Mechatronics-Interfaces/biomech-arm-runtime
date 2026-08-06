@@ -5,6 +5,8 @@
 #include <sstream>
 #include <string>
 
+#include "simulation/substep_scheduler.hpp"
+
 namespace biomech::runtime {
 namespace {
 
@@ -42,7 +44,22 @@ void field(std::ostringstream& j, bool& first, const char* name, long count, con
 
 std::string build_model_manifest_json(const mjModel* m, const ModelManifestOptions& opt) {
     const double timestep = m->opt.timestep;
-    const uint32_t substeps = opt.substeps_per_frame ? opt.substeps_per_frame : 5;
+    // Interval-driven substep policy (Phase 3G). If a legacy fixed substep count
+    // is supplied it wins; otherwise derive from the activation interval so the
+    // manifest reflects the real runtime cadence for this model's timestep.
+    double interval = opt.frame_interval_s;
+    uint32_t substeps;
+    bool exact;
+    if (opt.substeps_per_frame) {
+        substeps = opt.substeps_per_frame;
+        if (interval <= 0.0) interval = substeps * timestep;
+        exact = true;
+    } else {
+        if (interval <= 0.0) interval = 0.010;
+        const sim::SubstepScheduler sched(interval, timestep);
+        substeps = sched.nominal_substeps();
+        exact = sched.exact_ratio();
+    }
     const std::string display =
         opt.model_display_name.empty() ? opt.model_id : opt.model_display_name;
 
@@ -54,7 +71,12 @@ std::string build_model_manifest_json(const mjModel* m, const ModelManifestOptio
     j << "  \"model_hash\": \"" << esc(opt.model_hash) << "\",\n";
     j << "  \"mujoco_version\": \"" << mj_versionString() << "\",\n";
     j << "  \"physics_timestep_s\": " << timestep << ",\n";
+    j << "  \"activation_interval_s\": " << interval << ",\n";
     j << "  \"substeps_per_frame\": " << substeps << ",\n";
+    j << "  \"substeps_exact\": " << (exact ? "true" : "false") << ",\n";
+    // Simulated time advanced per frame. For an exact ratio this equals the
+    // activation interval; for a non-integer ratio it is the mean (the drift-free
+    // accumulator alternates the per-frame step count around `substeps`).
     j << "  \"frame_period_s\": " << (substeps * timestep) << ",\n";
 
     // Counts.
@@ -153,6 +175,22 @@ std::string build_model_manifest_json(const mjModel* m, const ModelManifestOptio
             first = false;
             j << "\n    {\"index\":" << i << ",\"name\":\""
               << esc(name_or(m, mjOBJ_SITE, i, "site_")) << "\",\"body\":" << m->site_bodyid[i]
+              << "}";
+        }
+    }
+    j << "\n  ],\n";
+
+    // Bodies: index/name/parent for resolving output-profile body references
+    // (e.g. a curated profile's hand-root body) to ids at runtime, and for the
+    // viewer's camera-tracking targets. No per-frame use; resolved once at init.
+    j << "  \"bodies\": [";
+    {
+        bool first = true;
+        for (int i = 0; i < m->nbody; ++i) {
+            if (!first) j << ",";
+            first = false;
+            j << "\n    {\"index\":" << i << ",\"name\":\""
+              << esc(name_or(m, mjOBJ_BODY, i, "body_")) << "\",\"parent\":" << m->body_parentid[i]
               << "}";
         }
     }

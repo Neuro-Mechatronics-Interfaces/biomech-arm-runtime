@@ -44,7 +44,27 @@ std::unique_ptr<Runtime> Runtime::create(const BioConfig& cfg, int* out_status) 
     rt->model_ = std::move(model);
     rt->channel_count_ = rt->model_->dims().nu;
 
-    rt->sim_cfg_.substeps_per_frame = cfg.substeps_per_frame ? cfg.substeps_per_frame : 5;
+    // Timing policy (Phase 3G): the activation interval is the wall cadence AND
+    // the simulated time advanced per frame. Substeps are derived from it and the
+    // model timestep, so a 2 ms model runs 5 substeps/frame while a 5 ms model
+    // runs 2 -- both advancing ~10 ms of sim time per 10 ms frame.
+    const double timestep = rt->model_->timestep_s();
+    double interval = cfg.activation_interval_s;
+    if (interval <= 0.0) {
+        // Backward compatibility: a caller that only set the legacy
+        // substeps_per_frame keeps its old cadence (substeps*timestep). A caller
+        // that set neither gets the 100 Hz default.
+        interval = (cfg.substeps_per_frame > 0)
+                       ? static_cast<double>(cfg.substeps_per_frame) * timestep
+                       : 0.010;
+    }
+    // Each frame must contain at least one physics step: the model timestep must
+    // not exceed the activation interval. Reject an unusable configuration.
+    if (timestep <= 0.0 || timestep > interval * 1.0000001) return fail(BIO_ERR_INVALID_ARGUMENT);
+
+    rt->sim_cfg_.frame_interval_s = interval;
+    rt->sim_cfg_.substeps_per_frame =
+        sim::SubstepScheduler(interval, timestep).nominal_substeps();
     rt->sim_cfg_.clamp_policy = cfg.clamp_policy;
     rt->sim_cfg_.missing_policy = cfg.missing_input_policy;
     rt->sim_cfg_.missing_grace_ms = or_default(cfg.missing_grace_ms, 30.0);
@@ -52,9 +72,9 @@ std::unique_ptr<Runtime> Runtime::create(const BioConfig& cfg, int* out_status) 
     rt->sim_cfg_.stale_threshold_ms = or_default(cfg.stale_threshold_ms, 200.0);
     rt->sim_cfg_.emit_qacc = cfg.emit_qacc != 0;
 
-    rt->period_ns_ = static_cast<int64_t>(rt->sim_cfg_.substeps_per_frame *
-                                          rt->model_->timestep_s() * 1e9);
-    if (rt->period_ns_ <= 0) rt->period_ns_ = 2'000'000;
+    // Wall period is the activation interval itself, decoupled from substeps.
+    rt->period_ns_ = static_cast<int64_t>(interval * 1e9);
+    if (rt->period_ns_ <= 0) rt->period_ns_ = 10'000'000;
 
     // Input queue: 256 slots is far above the ~1 frame/10ms arrival rate.
     rt->ring_ = std::make_unique<transport::SpscActivationRing>(256, rt->channel_count_);
@@ -98,6 +118,9 @@ void Runtime::publish_snapshot_locked(int64_t now_ns) {
 
 void Runtime::sim_loop() {
     win::ScopedTimerResolution timer_res;
+    // Soft-real-time: run the physics loop above ordinary desktop threads so it is
+    // preempted far less often. Best-effort; ignored if the OS denies it.
+    win::raise_current_thread_priority();
     int64_t next = win::now_ns() + period_ns_;
 
     while (running_.load(std::memory_order_acquire)) {
@@ -187,6 +210,28 @@ int Runtime::poll_state(BioStateFrame& out) {
     return BIO_OK;
 }
 
+int Runtime::step_frames(uint32_t frames) {
+    // Lockstep stepping is only safe when the live sim thread is not also
+    // stepping mjData. Require the paused state so there is a single writer.
+    if (!paused_.load(std::memory_order_acquire)) return BIO_ERR_NOT_RUNNING;
+    if (frames == 0) return BIO_OK;
+
+    bool diverged = false;
+    std::lock_guard<std::mutex> lk(sim_mutex_);
+    for (uint32_t i = 0; i < frames; ++i) {
+        // Deterministic monotonic time: never reads the OS wall clock, so a
+        // lockstep replay is reproducible regardless of scheduling.
+        lockstep_clock_ns_ += period_ns_;
+        if (mailbox_.has_fresh()) sim_->note_output_overrun();
+        state::StateSnapshot& slot = mailbox_.producer_slot();
+        const bool ok = sim_->run_frame(lockstep_clock_ns_, slot);
+        mailbox_.publish();
+        ever_published_.store(true, std::memory_order_release);
+        if (!ok) { diverged = true; break; }
+    }
+    return diverged ? BIO_ERR_NUMERICAL : BIO_OK;
+}
+
 int Runtime::reset(const BioResetOptions* opts) {
     int keyframe = -1;
     bool clear = true;
@@ -202,6 +247,7 @@ int Runtime::reset(const BioResetOptions* opts) {
     {
         std::lock_guard<std::mutex> lk(sim_mutex_);
         sim_->reset(keyframe, clear);
+        lockstep_clock_ns_ = 0; // restart the deterministic lockstep clock
         publish_snapshot_locked(win::now_ns());
     }
     if (set_running) paused_.store(!run, std::memory_order_release);

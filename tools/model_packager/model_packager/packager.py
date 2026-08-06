@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import names, xmlio
+from . import names, profiles, xmlio
 from .manifests import (build_dependency_manifest, build_file_records,
                         build_model_manifest, build_source_provenance, package_hash)
 from .resolver import Graph, PackagerError, _norm, build_graph
@@ -121,7 +121,8 @@ def _atomic_replace(staging: Path, output: Path) -> None:
 
 def package(entry, output, *, source_root=None, probe=None, model_id="biomech-model",
             display_name="", steps=20, emit_mjb=False, strict_names=False,
-            reproducible=True, force=False, dry_run=False, verbose=False) -> PackageResult:
+            reproducible=True, force=False, dry_run=False, verbose=False,
+            output_profiles=None) -> PackageResult:
     graph = build_graph(entry, source_root)
 
     if dry_run:
@@ -173,8 +174,18 @@ def package(entry, output, *, source_root=None, probe=None, model_id="biomech-mo
     mj_version = probe_res.model.get("mujoco_version", "")
     ts = None if reproducible else datetime.now(timezone.utc).isoformat()
 
+    # Validate + resolve any configured output profiles against the real model
+    # (its sites/bodies). Under --strict-names an absent name is fatal; otherwise
+    # it is dropped and surfaced as a warning.
+    profile_warnings: list[str] = []
+    embedded_profiles: dict = {}
+    if output_profiles:
+        embedded_profiles, profile_warnings = profiles.resolve_profiles(
+            output_profiles, probe_res.model, strict=strict_names)
+
     model_manifest = build_model_manifest(probe_res, graph, file_records, pkg_hash, model_id,
-                                          display_name, reproducible, ts)
+                                          display_name, reproducible, ts,
+                                          output_profiles=embedded_profiles)
     dep_manifest = build_dependency_manifest(graph, file_records, pkg_hash)
     provenance = build_source_provenance(graph, file_records, pkg_hash, mj_version, model_id,
                                          reproducible, ts)
@@ -191,4 +202,4 @@ def package(entry, output, *, source_root=None, probe=None, model_id="biomech-mo
 
     return PackageResult(output=output, graph=graph, probe=probe_res, package_hash=pkg_hash,
                          file_records=file_records, name_report=name_report,
-                         warnings=list(name_report.warnings))
+                         warnings=list(name_report.warnings) + profile_warnings)

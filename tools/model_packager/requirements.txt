@@ -4,3 +4,5 @@ lxml>=5,<6      # real XML parser; preserves MJCF comments / license headers
 pytest>=8       # test runner for tools/model_packager tests
 # MuJoCo validation is done by the native tools/model_probe executable (pinned
 # MuJoCo 3.2.6), so the MuJoCo Python bindings are intentionally NOT required.
+setuptools
+wheel

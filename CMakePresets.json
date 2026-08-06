@@ -50,11 +50,21 @@
         "CMAKE_CXX_COMPILER": "clang-cl",
         "BIOMECH_MUJOCO_FROM_SOURCE": "ON"
       }
+    },
+    {
+      "name": "windows-prebuilt-release-msvc-viewer",
+      "displayName": "Windows / prebuilt MuJoCo / MSVC Release + native viewer",
+      "description": "The default MSVC preset with the native GLFW/OpenGL viewer enabled (BIOMECH_BUILD_VIEWER=ON). GLFW is fetched (or found via find_package) only in this configuration; headless presets never need it.",
+      "inherits": "windows-prebuilt-release-msvc",
+      "cacheVariables": {
+        "BIOMECH_BUILD_VIEWER": "ON"
+      }
     }
   ],
   "buildPresets": [
     { "name": "windows-prebuilt-release",      "configurePreset": "windows-prebuilt-release" },
     { "name": "windows-prebuilt-release-msvc", "configurePreset": "windows-prebuilt-release-msvc" },
+    { "name": "windows-prebuilt-release-msvc-viewer", "configurePreset": "windows-prebuilt-release-msvc-viewer" },
     { "name": "windows-source-release",        "configurePreset": "windows-source-release" }
   ],
   "testPresets": [

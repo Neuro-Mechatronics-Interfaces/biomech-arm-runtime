@@ -118,10 +118,14 @@ def build_source_provenance(graph: Graph, file_records: list[dict], pkg_hash: st
 
 def build_model_manifest(probe: ProbeResult, graph: Graph, file_records: list[dict],
                          pkg_hash: str, model_id: str, display_name: str,
-                         reproducible: bool, timestamp: str | None) -> dict:
+                         reproducible: bool, timestamp: str | None,
+                         output_profiles: dict | None = None) -> dict:
     """The runtime-consumable manifest: the probe's model section (schema v2) plus
-    a packaging envelope."""
+    a packaging envelope. `output_profiles` (already validated against the model)
+    is embedded so the runtime/consumers can resolve the curated subset once."""
     model = dict(probe.model)  # copy the shared schema-v2 model manifest
+    if output_profiles:
+        model["output_profiles"] = output_profiles
     rev = git_revision(graph.source_root) or git_revision(graph.entry.parent)
     model["model_id"] = model_id
     if display_name:

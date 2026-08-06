@@ -75,11 +75,16 @@ def main(argv=None) -> int:
                   file=sys.stderr)
             return 0
 
+        # Output profiles are declared per alias in the config (Part I).
+        cfg_path = Path(args.config) if args.config else None
+        output_profiles = config.profiles_for(args.model, cfg_path)
+
         result = packager.package(
             entry, args.output, source_root=source_root, probe=args.probe,
             model_id=model_id, display_name=display_name, steps=args.steps,
             emit_mjb=args.emit_mjb, strict_names=args.strict_names,
-            reproducible=not args.timestamp, force=args.force, verbose=args.verbose)
+            reproducible=not args.timestamp, force=args.force, verbose=args.verbose,
+            output_profiles=output_profiles)
 
         for w in result.warnings:
             print(f"warning: {w}", file=sys.stderr)

@@ -8,3 +8,11 @@ add_executable(model_probe
 target_include_directories(model_probe PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(model_probe PRIVATE mujoco::mujoco)
 biomech_copy_mujoco_runtime(model_probe)
+
+# biomech_physcheck -- native lockstep biomechanical validator (Phase 3E/3F):
+# activation-channel report + active muscle/joint/co-contraction/passive/limit/
+# save-restore tests. Standalone MuJoCo driver (no biomech DLL, no threading).
+add_executable(biomech_physcheck physcheck.cpp)
+target_include_directories(biomech_physcheck PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(biomech_physcheck PRIVATE mujoco::mujoco)
+biomech_copy_mujoco_runtime(biomech_physcheck)

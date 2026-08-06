@@ -103,7 +103,7 @@ int main(int argc, char** argv) {
     cfg.model_xml_path = is_mjb ? nullptr : model_path.c_str();
     cfg.model_mjb_path = is_mjb ? model_path.c_str() : nullptr;
     cfg.physics_timestep_s = 0.0;   // use the model's own timestep
-    cfg.substeps_per_frame = 5;
+    cfg.activation_interval_s = 0.010; // 100 Hz; substeps derived from timestep
     cfg.clamp_policy = BIO_CLAMP_TO_RANGE;
     cfg.missing_input_policy = BIO_MISSING_HOLD_THEN_DECAY;
     cfg.start_running = 1;

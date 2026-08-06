@@ -120,6 +120,11 @@ BIOMECH_API int bio_restore_state(BioHandle* h, const BioSerializedState* state)
     return h->rt->restore_state(*state);
 }
 
+BIOMECH_API int bio_step_frame(BioHandle* h, uint32_t frames) {
+    if (!h) return BIO_ERR_INVALID_ARGUMENT;
+    return h->rt->step_frames(frames);
+}
+
 BIOMECH_API void bio_destroy(BioHandle* h) {
     delete h; // ~Runtime stops and joins the sim thread
 }

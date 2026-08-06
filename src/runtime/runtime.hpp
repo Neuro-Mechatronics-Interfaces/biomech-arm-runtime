@@ -43,6 +43,8 @@ public:
 
     int submit_activation(const BioActivationFrame& frame);
     int poll_state(BioStateFrame& out);
+    // Deterministic lockstep advance (bio_step_frame). Only valid while paused.
+    int step_frames(uint32_t frames);
     int reset(const BioResetOptions* opts);
     int save_state(BioSerializedState& state);
     int restore_state(const BioSerializedState& state);
@@ -58,7 +60,10 @@ private:
     transport::Mailbox<state::StateSnapshot> mailbox_;
 
     sim::SimConfig sim_cfg_;
-    int64_t period_ns_ = 2'000'000; // substeps * timestep
+    int64_t period_ns_ = 10'000'000; // activation interval (wall cadence)
+    // Monotonic clock for deterministic lockstep stepping (bio_step_frame),
+    // advanced by period_ns_ per frame so it never reads the OS wall clock.
+    int64_t lockstep_clock_ns_ = 0;
     uint32_t channel_count_ = 0;
 
     std::thread sim_thread_;

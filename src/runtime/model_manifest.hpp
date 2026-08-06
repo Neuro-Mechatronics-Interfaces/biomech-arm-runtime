@@ -21,7 +21,11 @@ struct ModelManifestOptions {
     std::string model_id = "biomech-model";
     std::string model_display_name;  // optional; defaults to model_id if empty
     std::string model_hash;          // caller-supplied source hash ("" if unknown)
-    uint32_t substeps_per_frame = 5;
+    // Activation/state cadence. When > 0 the substep count and frame period are
+    // derived from it and the model timestep (the real runtime policy). When 0,
+    // the legacy fixed substeps_per_frame is reported as-is.
+    double frame_interval_s = 0.010;
+    uint32_t substeps_per_frame = 0; // legacy override; 0 => derive from interval
     bool emit_qacc = false;
 };
 

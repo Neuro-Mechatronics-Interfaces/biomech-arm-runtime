@@ -40,9 +40,17 @@ This is the **runtime foundation** (Phase 1/3/4/5 skeleton). It contains:
 Phase 2 (the model packager) is implemented: `tools/model_packager` resolves the
 recursive MJCF include/asset graph, produces a self-contained rewritten package,
 validates it with the pinned MuJoCo via a native `model_probe`, and emits runtime
-+ dependency + provenance manifests. It does **not** yet contain: personalization
-(Phase 7), the native GLFW viewer body (Phase 6 is a stub), or plugin work
-(Phase 8). See [`docs/roadmap.md`](docs/roadmap.md).
++ dependency + provenance manifests.
+
+Phase 6 (viewer + replay) is implemented: an optional native GLFW/OpenGL viewer
+(`apps/biomech_viewer`, behind `-DBIOMECH_BUILD_VIEWER=ON`) that renders a
+visualization-only `mjData` on a decoupled thread with quaternion-correct
+interpolation, camera controls, overlays, and muscle coloring; a deterministic
+`.bactr` activation recording format with lockstep and real-time replay
+(`apps/biomech_replay`, additive ABI `bio_step_frame`); and curated output
+profiles as validated package metadata. See
+[`docs/viewer_replay.md`](docs/viewer_replay.md). Still open: personalization
+(Phase 7) and plugin work (Phase 8). See [`docs/roadmap.md`](docs/roadmap.md).
 
 > The C++ code is written against the public MuJoCo C API. It is not yet compiled in
 > CI because MuJoCo is not vendored in the checkout — run the bootstrap first
@@ -85,6 +93,27 @@ python tools/model_packager/package_model.py `
 # Run the runtime against the packaged model (no hard-coded channel counts):
 build/windows-prebuilt-release-msvc/bin/biomech_server.exe --model-package models/packaged/arm26
 ```
+
+## Viewer and deterministic replay
+
+```powershell
+# Build with the optional native viewer:
+cmake --preset windows-prebuilt-release-msvc-viewer
+cmake --build --preset windows-prebuilt-release-msvc-viewer
+
+# Watch the full arm at 60 Hz with timing + muscle overlays:
+build/windows-prebuilt-release-msvc-viewer/bin/biomech_viewer.exe `
+    --model-package models/packaged/myoArm --render-hz 60 --overlay timing,muscle
+
+# Record a pulse, then replay it deterministically and check bit-exactness:
+biomech_replay.exe --model-package models/packaged/myoElbow `
+    --record recordings/myoElbow_pulse.bactr --lockstep --frames 200 --excite 0.3 --pulse-frames 60
+biomech_replay.exe --model-package models/packaged/myoElbow `
+    --replay recordings/myoElbow_pulse.bactr --lockstep --compare --tol 0.0
+```
+
+See [`docs/viewer_replay.md`](docs/viewer_replay.md) for controls, overlays, the
+`.bactr` recording format, determinism guarantees, and curated output profiles.
 
 ## Licensing
 

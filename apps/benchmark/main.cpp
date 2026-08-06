@@ -61,7 +61,7 @@ int main(int argc, char** argv) {
     cfg.abi_version_major = BIOMECH_ABI_VERSION_MAJOR;
     cfg.model_xml_path = is_mjb ? nullptr : model_path.c_str();
     cfg.model_mjb_path = is_mjb ? model_path.c_str() : nullptr;
-    cfg.substeps_per_frame = 5;
+    cfg.activation_interval_s = 0.010; // 100 Hz; substeps derived from timestep
     cfg.start_running = 1;
 
     int status = 0;
@@ -80,8 +80,19 @@ int main(int argc, char** argv) {
 
     std::vector<float> exc(nch, 0.05f);
     const int total_frames = static_cast<int>(seconds * 100.0); // 10 ms cadence
+    // Exclude a warmup window from steady-state stats (model load, first-touch
+    // page faults, thread spin-up must not pollute the timing distribution).
+    const int warmup = std::min(total_frames / 5, 100);
     std::vector<double> interval_ms;
     interval_ms.reserve(total_frames);
+
+    // Steady-state baselines (captured after warmup) for real-time-factor and
+    // simulated-time-drift, using the runtime's OWN sim clock and frame counter.
+    int64_t base_wall_ns = 0;
+    double base_sim_s = 0.0;
+    uint64_t base_frame_index = 0;
+    uint64_t base_deadline_miss = 0, base_overrun = 0, base_dropped = 0, base_warn = 0;
+    uint64_t nonfinite_polls = 0;
 
     int64_t last = now_ns();
     uint64_t seq = 1;
@@ -101,22 +112,47 @@ int main(int argc, char** argv) {
         while (now_ns() < next) std::this_thread::yield();
         bio_poll_state(h, &sf);
         const int64_t t = now_ns();
-        interval_ms.push_back((t - last) / 1e6);
+        if (fr >= warmup) {
+            interval_ms.push_back((t - last) / 1e6);
+            if (sf.flags & BIO_STATE_DIVERGED) ++nonfinite_polls;
+        }
+        if (fr == warmup) {
+            base_wall_ns = t;
+            base_sim_s = sf.sim_time_s;
+            base_frame_index = sf.frame_index;
+            base_deadline_miss = sf.deadline_miss_count;
+            base_overrun = sf.output_overrun_count;
+            base_dropped = sf.dropped_input_count;
+            base_warn = sf.numerical_warning_count;
+        }
         last = t;
     }
 
+    // Steady-state deltas.
+    const int64_t end_wall_ns = now_ns();
+    const double wall_elapsed_s = (end_wall_ns - base_wall_ns) / 1e9;
+    const double sim_elapsed_s = sf.sim_time_s - base_sim_s;
+    const uint64_t sim_frames = sf.frame_index - base_frame_index;
+    const double rtf = wall_elapsed_s > 0 ? sim_elapsed_s / wall_elapsed_s : 0.0;
+    const double drift_ms = (sim_elapsed_s - wall_elapsed_s) * 1e3;
+    const double sim_ms_per_frame = sim_frames ? (sim_elapsed_s / sim_frames) * 1e3 : 0.0;
+
     std::printf("=== benchmark: %s ===\n", model_path.c_str());
-    std::printf("frames=%d nominal_period=10.0ms\n", total_frames);
+    std::printf("frames=%d (warmup=%d excluded) nominal_period=10.0ms\n", total_frames, warmup);
     const double mx = interval_ms.empty()
                           ? 0.0
                           : *std::max_element(interval_ms.begin(), interval_ms.end());
     std::printf("poll interval ms:  p50=%.3f p95=%.3f p99=%.3f max=%.3f\n",
                 pct(interval_ms, 50), pct(interval_ms, 95), pct(interval_ms, 99), mx);
     std::printf("runtime counters:  deadline_miss=%llu overrun=%llu dropped=%llu warn=%llu\n",
-                (unsigned long long)sf.deadline_miss_count,
-                (unsigned long long)sf.output_overrun_count,
-                (unsigned long long)sf.dropped_input_count,
-                (unsigned long long)sf.numerical_warning_count);
+                (unsigned long long)(sf.deadline_miss_count - base_deadline_miss),
+                (unsigned long long)(sf.output_overrun_count - base_overrun),
+                (unsigned long long)(sf.dropped_input_count - base_dropped),
+                (unsigned long long)(sf.numerical_warning_count - base_warn));
+    std::printf("timing:            sim_frames=%llu sim_ms/frame=%.4f real_time_factor=%.4f "
+                "sim_drift=%.2fms nonfinite=%llu\n",
+                (unsigned long long)sim_frames, sim_ms_per_frame, rtf, drift_ms,
+                (unsigned long long)nonfinite_polls);
 
     bio_destroy(h);
     return 0;

@@ -34,6 +34,28 @@ anything you need to retain.
   sites are a subset; select them by name from the manifest.
 - **Joints:** `qpos`/`qvel` follow MuJoCo's `jnt_qposadr`/`jnt_dofadr` ordering.
   A future manifest revision will publish an explicit joint→index table.
+- **Bodies:** the manifest now includes a `bodies` array (`index`, `name`,
+  `parent`) so output-profile body references (e.g. the hand-root body) and the
+  viewer's camera-tracking targets resolve names to ids once at init.
+
+## Curated output profiles (subsets)
+
+The full state frame always exposes every site. Package metadata may additionally
+declare `output_profiles` naming a recommended **subset** of sites (plus a
+hand-root body) for common online use — e.g. `online_emg_default` with fingertip
+and arm-marker landmarks. This is metadata only: the state ABI is unchanged and
+the full output remains available. A consumer resolves a profile's site names to
+dense indices once (the k-th manifest site is `site_pose[7k..7k+6]`) and copies
+only the subset per frame, with no per-frame string lookups. See
+[`viewer_replay.md`](viewer_replay.md) (Curated output profiles).
+
+## Deterministic stepping (ABI minor 2)
+
+`bio_step_frame(h, frames)` advances the simulation synchronously on a
+deterministic, wall-clock-independent clock (valid only while the runtime is
+paused). It exists for lockstep replay and regression tests and uses the same
+production stepping path (clamp / missing-input / substep policy) as the threaded
+loop. See [`viewer_replay.md`](viewer_replay.md) (Replay).
 
 ## Validity conditions
 

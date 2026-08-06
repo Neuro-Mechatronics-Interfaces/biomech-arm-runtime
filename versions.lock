@@ -16,10 +16,29 @@ MUJOCO_SHA256=2569c36bedff84e7df689b87f7eaba1e0bd5befced5917aae39f7f4cda86be6f
 
 # MyoSuite is a source-of-model dependency only (not a runtime dependency).
 # Pin an exact commit because MyoSuite is under active development.
+# Pinned 2026-08-05 by tools/bootstrap/fetch_myosuite.ps1 (vendored, not committed).
 MYOSUITE_REPO=https://github.com/MyoHub/myosuite
-MYOSUITE_COMMIT=PIN_ME
-# The model-assets (simhive) submodule commit used by the pinned MyoSuite commit.
-MYOSUITE_SIMHIVE_COMMIT=PIN_ME
+MYOSUITE_COMMIT=94300995076b20ed6a8cfc65794c54bc997a0697
+# The model-assets submodule that actually supplies the MJCF/mesh/texture tree.
+# This is SimHive/myo_sim (github.com/MyoHub/myo_sim), the only submodule the
+# packager needs; the task-object submodules (MPL_sim, YCB_sim, object_sim,
+# furniture_sim) are NOT initialized because the neutral anatomical entries do
+# not reference them.
+MYOSUITE_SIMHIVE_REPO=https://github.com/MyoHub/myo_sim
+MYOSUITE_SIMHIVE_COMMIT=33f3ded946f55adbdcf963c99999587aadaf975f
+# Recorded for provenance (present in MyoSuite .gitmodules at the pinned commit
+# but intentionally left uninitialized):
+#   MPL_sim        = 58dd1abc6058e0dc06e62f13a61c36adb4916815
+#   YCB_sim        = 46edd9c361061c5d81a82f2511d4fbf76fead569
+#   furniture_sim  = c97995afb81c9e2d7325b0069f9abc9a2c74a2f0
+#   object_sim     = 87cd8dd5a11518b94fca16bc22bb04f6836c6aa7
 
 # Python tooling (Phase 2) uses the current official MuJoCo package, NOT mujoco-py.
 PYTHON_MUJOCO_PACKAGE=mujoco==3.2.6
+
+# GLFW is needed ONLY by the optional native viewer (-DBIOMECH_BUILD_VIEWER=ON),
+# never by the headless runtime/apps/tests. cmake/glfw.cmake prefers a system
+# glfw3 (find_package) and otherwise fetches this tag -- the same major GLFW
+# version MuJoCo's own `simulate` app builds against for the pinned release.
+GLFW_VERSION=3.4
+GLFW_REPO=https://github.com/glfw/glfw

@@ -47,6 +47,12 @@ endif()
 # ---------------------------------------------------------------------------
 include(mujoco)
 
+# GLFW is only needed for the optional native viewer; fetch/find it lazily so a
+# headless build never requires GLFW or OpenGL development files.
+if(BIOMECH_BUILD_VIEWER)
+    include(glfw)
+endif()
+
 # ---------------------------------------------------------------------------
 # Targets
 # ---------------------------------------------------------------------------

@@ -12,6 +12,7 @@
 
 #include "biomech/biomech_api.h"
 #include "simulation/model.hpp"
+#include "simulation/substep_scheduler.hpp"
 #include "state/state_snapshot.hpp"
 #include "transport/spsc_ring.hpp"
 
@@ -21,6 +22,12 @@ typedef struct mjData_ mjData;
 namespace biomech::sim {
 
 struct SimConfig {
+    // Simulated (and wall) time advanced per published frame; the activation /
+    // state cadence. The physics substep count is DERIVED from this and the
+    // model timestep (see SubstepScheduler), not fixed. Nominal 100 Hz.
+    double frame_interval_s = 0.010;
+    // Reporting only: round(frame_interval_s / timestep). The scheduler owns the
+    // true per-frame step count so non-integer ratios do not drift.
     uint32_t substeps_per_frame = 5;
     BioClampPolicy clamp_policy = BIO_CLAMP_TO_RANGE;
     BioMissingInputPolicy missing_policy = BIO_MISSING_HOLD_THEN_DECAY;
@@ -73,6 +80,7 @@ private:
     Model& model_;
     transport::SpscActivationRing& ring_;
     SimConfig cfg_;
+    SubstepScheduler stepper_; // derives substeps/frame from interval & timestep
     mjData* d_ = nullptr;
 
     // Current excitation applied to mjData.ctrl (double precision internally).

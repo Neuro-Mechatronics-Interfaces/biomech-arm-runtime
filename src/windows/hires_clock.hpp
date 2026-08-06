@@ -21,6 +21,14 @@ int64_t now_ns();
 // Returns immediately if the deadline is already in the past.
 void wait_until(int64_t deadline_ns);
 
+// Raise the CALLING thread's scheduling priority for soft-real-time work, so the
+// fixed-rate physics loop is preempted less often by ordinary background threads.
+// Returns true on success. On Windows this requests THREAD_PRIORITY_TIME_CRITICAL
+// (relative to the process priority class); on other platforms it is a no-op that
+// returns false. Deliberately not TIME_CRITICAL-at-realtime-class: we do not want
+// to starve the OS, only to win against normal-priority desktop noise.
+bool raise_current_thread_priority();
+
 // RAII: raise the system timer resolution to ~1 ms for the object's lifetime
 // (Windows timeBeginPeriod/timeEndPeriod). No-op on other platforms.
 class ScopedTimerResolution {
