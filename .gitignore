@@ -22,6 +22,10 @@ __pycache__/
 .venv_ci/
 /tools/**/*.egg-info/
 
+# Keep model_packager fixture assets available for CI despite the general
+# '*.obj' build-artifact ignore rule.
+!tests/model_packager/fixtures/**/*.obj
+
 # Editor
 .vs/
 .vscode/

@@ -11,3 +11,6 @@ tests/**/*.bactr binary
 # Repo source stays normalized to LF in the blob (default), which is fine: those
 # files are not hash-verified.
 * text=auto
+
+# Keep model_packager fixture mesh assets binary to preserve exact bytes.
+tests/model_packager/fixtures/**/*.obj binary
