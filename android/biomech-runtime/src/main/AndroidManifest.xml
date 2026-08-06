@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  biomech-runtime library manifest. The library is headless: it declares no
+  components, no permissions, and no hardware features. It does NOT request BLE,
+  USB, Bluetooth, or any sensor permission. Device acquisition is out of scope
+  and lives entirely in the host app (see docs/android_myohid_integration.md).
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" />

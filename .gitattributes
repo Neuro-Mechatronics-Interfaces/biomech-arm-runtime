@@ -1,0 +1,13 @@
+# Packaged model assets and .bactr recordings are content-addressed by SHA-256 in
+# their manifests and verified byte-for-byte at load time (native model_probe and
+# the Android ModelAssets integrity check). Git end-of-line normalization must NEVER
+# touch them, or the committed bytes drift from the recorded hashes and every
+# strict verifier (correctly) rejects the package. Treat them as binary so git
+# stores and checks them out verbatim on every platform.
+models/packaged/** binary
+recordings/**/*.bactr binary
+tests/**/*.bactr binary
+
+# Repo source stays normalized to LF in the blob (default), which is fine: those
+# files are not hash-verified.
+* text=auto

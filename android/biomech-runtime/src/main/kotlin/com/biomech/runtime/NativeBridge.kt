@@ -1,0 +1,83 @@
+package com.biomech.runtime
+
+/**
+ * Thin JNI surface. Every method maps 1:1 to an entry point in
+ * `src/main/cpp/biomech_jni.cpp`. This object is deliberately internal and
+ * low-level: [BiomechRuntime] is the supported public API.
+ *
+ * The native library (`libbiomech_android.so`, which links `libmujoco.so`) is
+ * loaded once when this object is first touched. Names/descriptors here are
+ * preserved by `consumer-rules.pro`, so R8 in a consuming app will not break the
+ * binding.
+ */
+internal object NativeBridge {
+    init {
+        // libmujoco.so is a NEEDED dependency of libbiomech_android.so; the dynamic
+        // linker resolves it from the same jniLibs dir, so only the top library is
+        // loaded explicitly.
+        System.loadLibrary("biomech_android")
+    }
+
+    external fun abiVersion(): Int
+    external fun buildString(): String
+    external fun statusString(status: Int): String
+
+    external fun create(
+        xmlPath: String,
+        packageManifestJson: String?,
+        intervalS: Double,
+        startRunning: Boolean,
+        emitQacc: Boolean,
+    ): Long
+
+    external fun manifestJson(handle: Long): String
+    external fun destroy(handle: Long)
+
+    external fun submitActivation(
+        handle: Long,
+        sequence: Long,
+        sourceTimeNs: Long,
+        excitation: FloatArray,
+        validityMask: ByteArray?,
+    ): Int
+
+    external fun pollInto(
+        handle: Long,
+        profile: String,
+        header: LongArray,
+        qpos: DoubleArray,
+        qvel: DoubleArray,
+        ctrl: FloatArray,
+        act: DoubleArray,
+        actuatorForce: DoubleArray,
+        qfrcActuator: DoubleArray,
+        tenLength: DoubleArray,
+        tenVelocity: DoubleArray,
+        sitePose: DoubleArray,
+        siteVel: DoubleArray,
+        contactForce: DoubleArray,
+    ): Int
+
+    external fun stepFrame(handle: Long, frames: Int): Int
+    external fun reset(
+        handle: Long,
+        useKeyframe: Boolean,
+        keyframeIndex: Int,
+        start: Boolean,
+        clearCounters: Boolean,
+    ): Int
+
+    external fun saveState(handle: Long): ByteArray
+    external fun restoreState(handle: Long, blob: ByteArray): Int
+
+    external fun startRecording(handle: Long, path: String, recordApplied: Boolean): Int
+    external fun stopRecording(handle: Long): Int
+
+    external fun replayLoad(path: String): Long
+    external fun replayInfo(replayHandle: Long, info: LongArray): String?
+    external fun replayFrame(replayHandle: Long, index: Int, meta: LongArray, excitation: FloatArray): Int
+    external fun replayClose(replayHandle: Long)
+
+    /** Cross-compiled native self-test (scheduler + .bactr round trip). "OK" or "FAIL: ...". */
+    external fun selfTest(tmpDir: String): String
+}

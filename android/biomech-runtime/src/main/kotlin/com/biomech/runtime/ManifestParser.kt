@@ -1,0 +1,78 @@
+package com.biomech.runtime
+
+import org.json.JSONObject
+
+/**
+ * Parses the runtime manifest JSON (`bio_get_manifest`) and the optional package
+ * manifest JSON into a [ModelInfo]. Pure and dependency-light (android `org.json`
+ * only) so it is unit-testable on the JVM without a device.
+ */
+internal object ManifestParser {
+
+    fun build(runtimeJson: String, packageJson: String?): ModelInfo {
+        val rt = JSONObject(runtimeJson)
+        val counts = rt.getJSONObject("counts")
+
+        val channels = mutableListOf<ActivationChannel>()
+        val chArr = rt.optJSONArray("activation_channels")
+        if (chArr != null) {
+            for (i in 0 until chArr.length()) {
+                val c = chArr.getJSONObject(i)
+                channels += ActivationChannel(
+                    index = c.optInt("index", i),
+                    name = c.optString("name", "actuator_$i"),
+                    minimum = c.optDouble("minimum", 0.0),
+                    maximum = c.optDouble("maximum", 1.0),
+                    isMuscle = c.optBoolean("is_muscle", false),
+                    hasActivation = c.optBoolean("has_activation", false),
+                )
+            }
+        }
+
+        // Identity/profiles come from the package manifest when available; the
+        // runtime manifest uses a generic model_id ("biomech-model") and has no
+        // package hash or output_profiles.
+        var modelId = rt.optString("model_id", "")
+        var packageHash = ""
+        val profiles = mutableListOf<String>()
+        if (packageJson != null) {
+            val pkg = JSONObject(packageJson)
+            modelId = pkg.optString("model_id", modelId)
+            packageHash = pkg.optString("model_hash", "")
+            val pkgObj = pkg.optJSONObject("package")
+            if (packageHash.isEmpty() && pkgObj != null) {
+                packageHash = pkgObj.optString("package_hash", "")
+            }
+            val profArr = pkg.optJSONArray("output_profiles")
+            if (profArr != null) {
+                for (i in 0 until profArr.length()) {
+                    val p = profArr.optJSONObject(i)
+                    val name = p?.optString("name") ?: profArr.optString(i)
+                    if (!name.isNullOrEmpty()) profiles += name
+                }
+            }
+        }
+        // A default profile name is always advertised so callers have something to
+        // pass to pollState even before packages declare profiles.
+        if (profiles.isEmpty()) profiles += DEFAULT_PROFILE
+
+        return ModelInfo(
+            modelId = modelId.ifEmpty { "unknown" },
+            packageHash = packageHash,
+            mujocoVersion = rt.optString("mujoco_version", ""),
+            nq = counts.optInt("nq"),
+            nv = counts.optInt("nv"),
+            nu = counts.optInt("nu"),
+            na = counts.optInt("na"),
+            nsite = counts.optInt("nsite"),
+            ntendon = counts.optInt("ntendon"),
+            modelTimestepS = rt.optDouble("physics_timestep_s", 0.002),
+            activationIntervalS = rt.optDouble("activation_interval_s", 0.010),
+            substepsPerFrame = rt.optInt("substeps_per_frame", 0),
+            channels = channels,
+            outputProfiles = profiles,
+        )
+    }
+
+    const val DEFAULT_PROFILE = "online_emg_default"
+}

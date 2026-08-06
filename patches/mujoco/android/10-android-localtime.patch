@@ -1,0 +1,21 @@
+Android (Bionic) has a thread-safe localtime_r, but MuJoCo 3.2.6's mju_writeLog
+detects it only via _POSIX_C_SOURCE / __APPLE__ / __STDC_VERSION_TIME_H__ / _MSC_VER
+/ __STDC_LIB_EXT1__ -- none of which the NDK defines by default -- so the build
+hits the `#error "Thread-safe version of localtime is not present"`. Add
+__ANDROID__ to the POSIX branch so Bionic uses localtime_r. Scope: one line, log
+formatting only; no behavioral change on any other platform, and the desktop build
+never reaches this Android FetchContent path.
+
+diff --git a/src/engine/engine_util_errmem.c b/src/engine/engine_util_errmem.c
+index 7c63c1c..83994c1 100644
+--- a/src/engine/engine_util_errmem.c
++++ b/src/engine/engine_util_errmem.c
+@@ -97,7 +97,7 @@ void mju_writeLog(const char* type, const char* msg) {
+     // get time
+     time(&rawtime);
+
+-#if defined(_POSIX_C_SOURCE) || defined(__APPLE__) || defined(__STDC_VERSION_TIME_H__)
++#if defined(_POSIX_C_SOURCE) || defined(__APPLE__) || defined(__STDC_VERSION_TIME_H__) || defined(__ANDROID__)
+     localtime_r(&rawtime, &timeinfo);
+ #elif _MSC_VER
+     localtime_s(&timeinfo, &rawtime);

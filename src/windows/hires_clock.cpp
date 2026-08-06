@@ -72,7 +72,17 @@ ScopedTimerResolution::~ScopedTimerResolution() {
     if (active_) timeEndPeriod(1);
 }
 
-#else // portable fallback
+#else // portable fallback (Linux / macOS / Android)
+
+// std::chrono::steady_clock is guaranteed monotonic and, on Android/Linux, is
+// backed by CLOCK_MONOTONIC -- exactly what the fixed-rate loop needs. No raised
+// timer resolution is required off Windows: nanosleep already honors sub-ms sleeps.
+#if defined(__ANDROID__)
+#  include <sys/resource.h>  // setpriority
+#  include <sys/time.h>
+#  include <unistd.h>
+#  include <sys/syscall.h>
+#endif
 
 int64_t now_ns() {
     using namespace std::chrono;
@@ -80,6 +90,9 @@ int64_t now_ns() {
 }
 
 void wait_until(int64_t deadline_ns) {
+    // Same hybrid strategy as the Windows path but with a tighter 1 ms spin
+    // margin: nanosleep on Android/Linux wakes far more accurately than Win32
+    // Sleep, so a 1 ms guard is enough to absorb scheduler jitter.
     for (;;) {
         const int64_t remaining = deadline_ns - now_ns();
         if (remaining <= 0) return;
@@ -90,7 +103,20 @@ void wait_until(int64_t deadline_ns) {
     }
 }
 
-bool raise_current_thread_priority() { return false; }
+bool raise_current_thread_priority() {
+#if defined(__ANDROID__)
+    // Android has no realtime scheduling class for ordinary apps, but lowering the
+    // niceness of the calling (simulation) thread biases the CFS scheduler toward
+    // it against normal UI/background threads. -10 is well above default (0) yet
+    // does not require CAP_SYS_NICE the way negative values below -0 sometimes do;
+    // Android grants apps down to -20 for their own threads via setpriority(PRIO_PROCESS,
+    // gettid(), ...). Failure is non-fatal (soft real-time); we just stay at default.
+    const pid_t tid = static_cast<pid_t>(syscall(SYS_gettid));
+    return setpriority(PRIO_PROCESS, tid, -10) == 0;
+#else
+    return false;
+#endif
+}
 
 ScopedTimerResolution::ScopedTimerResolution() = default;
 ScopedTimerResolution::~ScopedTimerResolution() = default;

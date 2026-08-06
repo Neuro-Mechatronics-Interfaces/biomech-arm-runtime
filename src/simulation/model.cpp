@@ -6,6 +6,10 @@
 #include <fstream>
 #include <sstream>
 
+#if defined(__ANDROID__)
+#  include <android/log.h>
+#endif
+
 namespace biomech::sim {
 namespace {
 
@@ -56,6 +60,12 @@ std::unique_ptr<Model> Model::load(const std::string& xml_path, const std::strin
     }
     if (!m) {
         error = err[0] ? err : "model load failed";
+#if defined(__ANDROID__)
+        // Surface the full MuJoCo parser/compiler error to logcat; the C ABI only
+        // propagates a status code, so this is the diagnosable trail on-device.
+        __android_log_print(3 /*ANDROID_LOG_ERROR*/, "biomech", "mj_loadXML failed for %s: %s",
+                            source_path.c_str(), error.c_str());
+#endif
         return nullptr;
     }
 

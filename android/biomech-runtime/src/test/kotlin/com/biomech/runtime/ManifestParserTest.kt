@@ -1,0 +1,67 @@
+package com.biomech.runtime
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Pure-JVM tests for manifest decoding (no device / native library). */
+class ManifestParserTest {
+
+    private val runtimeManifest = """
+        {
+          "schema_version": 2,
+          "model_id": "biomech-model",
+          "mujoco_version": "3.2.6",
+          "physics_timestep_s": 0.002,
+          "activation_interval_s": 0.01,
+          "substeps_per_frame": 5,
+          "counts": {"nq":1,"nv":1,"nu":6,"na":6,"ntendon":6,"nsite":39},
+          "activation_channels": [
+            {"index":0,"name":"TRIlong","minimum":0.001,"maximum":1,"is_muscle":true,"has_activation":true},
+            {"index":1,"name":"TRIlat","minimum":0.001,"maximum":1,"is_muscle":true,"has_activation":true}
+          ]
+        }
+    """.trimIndent()
+
+    private val packageManifest = """
+        {
+          "model_id": "myoElbow",
+          "model_hash": "9fc818540b5578eca7a4b4035c44879f4bac76911bcae92efde74976a444dbd0",
+          "package": {"package_hash":"9fc818540b5578eca7a4b4035c44879f4bac76911bcae92efde74976a444dbd0"}
+        }
+    """.trimIndent()
+
+    @Test
+    fun parsesCountsAndChannels() {
+        val info = ManifestParser.build(runtimeManifest, null)
+        assertEquals(1, info.nq)
+        assertEquals(6, info.nu)
+        assertEquals(6, info.na)
+        assertEquals(39, info.nsite)
+        assertEquals(2, info.channelCount)
+        assertEquals("TRIlong", info.channelNames[0])
+        assertEquals(0.002, info.modelTimestepS, 1e-9)
+        assertEquals(0.01, info.activationIntervalS, 1e-9)
+        assertEquals(5, info.substepsPerFrame)
+    }
+
+    @Test
+    fun mergesPackageIdentity() {
+        val info = ManifestParser.build(runtimeManifest, packageManifest)
+        assertEquals("myoElbow", info.modelId)
+        assertTrue(info.packageHash.startsWith("9fc81854"))
+    }
+
+    @Test
+    fun defaultProfileAlwaysAdvertised() {
+        val info = ManifestParser.build(runtimeManifest, null)
+        assertTrue(info.outputProfiles.contains(ManifestParser.DEFAULT_PROFILE))
+    }
+
+    @Test
+    fun channelIndexLookup() {
+        val info = ManifestParser.build(runtimeManifest, null)
+        assertEquals(1, info.channelIndex("TRIlat"))
+        assertEquals(-1, info.channelIndex("nope"))
+    }
+}
