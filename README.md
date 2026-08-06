@@ -63,11 +63,14 @@ Prerequisites: Visual Studio 2022 Build Tools (or Community), Windows SDK
 optional faster preset (needs the "C++ Clang tools for Windows" VS component).
 See [`docs/toolchain.md`](docs/toolchain.md).
 
-```powershell
-# 1. Fetch the pinned MuJoCo prebuilt release into vendor/mujoco
-pwsh tools/bootstrap/fetch_mujoco.ps1
+1. Fetch the pinned MuJoCo prebuilt release into vendor/mujoco
+```bash
+powershell tools/bootstrap/fetch_mujoco.ps1
+```
 
-# 2. From a VS developer environment (x64 Native Tools prompt, or run vcvars64):
+2. From a VS developer environment (x64 Native Tools prompt, or run vcvars64):
+```bash
+"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"
 cmake --preset windows-prebuilt-release-msvc
 cmake --build --preset windows-prebuilt-release-msvc
 ctest --test-dir build/windows-prebuilt-release-msvc --output-on-failure

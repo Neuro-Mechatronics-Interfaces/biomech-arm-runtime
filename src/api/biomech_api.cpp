@@ -125,6 +125,28 @@ BIOMECH_API int bio_step_frame(BioHandle* h, uint32_t frames) {
     return h->rt->step_frames(frames);
 }
 
+BIOMECH_API int bio_set_mocap_pose(BioHandle* h, uint32_t mocap_index,
+                                   const double pos[3], const double quat_wxyz[4]) {
+    if (!h || !pos || !quat_wxyz) return BIO_ERR_INVALID_ARGUMENT;
+    return h->rt->set_mocap_pose(mocap_index, pos, quat_wxyz);
+}
+
+BIOMECH_API int bio_set_body_wrench(BioHandle* h, uint32_t body_index,
+                                    const double force[3], const double torque[3]) {
+    if (!h || !force || !torque) return BIO_ERR_INVALID_ARGUMENT;
+    return h->rt->set_body_wrench(body_index, force, torque);
+}
+
+BIOMECH_API int bio_set_gravity(BioHandle* h, const double gravity[3]) {
+    if (!h || !gravity) return BIO_ERR_INVALID_ARGUMENT;
+    return h->rt->set_gravity(gravity);
+}
+
+BIOMECH_API int bio_submit_fusimotor(BioHandle* h, const float* gamma, uint32_t count) {
+    if (!h || !gamma) return BIO_ERR_INVALID_ARGUMENT;
+    return h->rt->submit_fusimotor(gamma, count);
+}
+
 BIOMECH_API void bio_destroy(BioHandle* h) {
     delete h; // ~Runtime stops and joins the sim thread
 }

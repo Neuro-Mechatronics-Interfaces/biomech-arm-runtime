@@ -90,7 +90,13 @@ slots (must match `HeaderSlot` in `biomech_jni.cpp`):
 2 inputSourceTimeNs 7 frameIndex          12 status (echo)
 3 appliedWallNs    8 droppedInputCount   13 writtenSiteCount
 4 simTimeNs        9 outputOverrunCount   14 simTimeS bits
+                                          15 afferentCount (ABI minor 3)
 ```
+
+`pollInto` also fills an `afferentIa` `DoubleArray` (one Ia rate per spindle
+muscle, `NaN` if the fusimotor mode is off); slot 15 is how many were written.
+Extrinsic-force / afferent control uses `setMocapPose` / `setBodyWrench` /
+`setGravity` / `submitFusimotor` on `BiomechRuntime` (ABI minor 3).
 
 ## Errors
 

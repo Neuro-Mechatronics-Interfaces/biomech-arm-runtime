@@ -3,6 +3,7 @@
 #include <mujoco/mujoco.h>
 
 #include <chrono>
+#include <cstddef>
 #include <cstring>
 
 #include "runtime/manifest.hpp"
@@ -11,7 +12,9 @@
 namespace biomech::runtime {
 namespace {
 
-constexpr uint32_t kBlobFormatVersion = 1;
+// format_version 2 (ABI minor 3) appends mocap_pos/quat + xfrc_applied after the
+// mjSTATE_INTEGRATION payload, which excludes them; a v1 blob is rejected.
+constexpr uint32_t kBlobFormatVersion = 2;
 constexpr char kBlobMagic[8] = {'B', 'I', 'O', 'M', 'S', 'T', '0', '1'};
 
 #pragma pack(push, 1)
@@ -71,6 +74,7 @@ std::unique_ptr<Runtime> Runtime::create(const BioConfig& cfg, int* out_status) 
     rt->sim_cfg_.missing_decay_tau_ms = or_default(cfg.missing_decay_tau_ms, 50.0);
     rt->sim_cfg_.stale_threshold_ms = or_default(cfg.stale_threshold_ms, 200.0);
     rt->sim_cfg_.emit_qacc = cfg.emit_qacc != 0;
+    rt->sim_cfg_.fusimotor_mode = static_cast<BioFusimotorMode>(cfg.fusimotor_mode);
 
     // Wall period is the activation interval itself, decoupled from substeps.
     rt->period_ns_ = static_cast<int64_t>(interval * 1e9);
@@ -79,7 +83,14 @@ std::unique_ptr<Runtime> Runtime::create(const BioConfig& cfg, int* out_status) 
     // Input queue: 256 slots is far above the ~1 frame/10ms arrival rate.
     rt->ring_ = std::make_unique<transport::SpscActivationRing>(256, rt->channel_count_);
 
-    rt->sim_ = std::make_unique<sim::Simulator>(*rt->model_, *rt->ring_, rt->sim_cfg_, err);
+    // Second lock-free ring for per-spindle fusimotor (gamma) drive. Sized to the
+    // spindle-muscle count (0 for a model with no muscle actuators; the ring is
+    // still constructed so submit_fusimotor can report a clean channel mismatch).
+    rt->spindle_count_ = static_cast<uint32_t>(rt->model_->spindle_muscles().size());
+    rt->fusimotor_ring_ = std::make_unique<transport::SpscActivationRing>(256, rt->spindle_count_);
+
+    rt->sim_ = std::make_unique<sim::Simulator>(*rt->model_, *rt->ring_, *rt->fusimotor_ring_,
+                                                rt->sim_cfg_, err);
     if (!err.empty()) return fail(BIO_ERR_MODEL_LOAD);
 
     // Pre-size every mailbox slot so publishing never allocates.
@@ -207,6 +218,14 @@ int Runtime::poll_state(BioStateFrame& out) {
         out.contact_force_count);
     set(s.sensordata.data(), s.sensordata.size(), out.sensordata, out.sensordata_count);
 
+    // ABI minor 3 (appended, size-gated): only touch afferent_ia when the caller's
+    // struct is large enough to hold it, so a pre-0.3 caller with a smaller
+    // BioStateFrame is never written past its end. afferent_ia_count is the last
+    // field, so the required size is exactly sizeof(BioStateFrame).
+    if (out.struct_size >= offsetof(BioStateFrame, afferent_ia_count) + sizeof(uint32_t)) {
+        set(s.afferent_ia.data(), s.afferent_ia.size(), out.afferent_ia, out.afferent_ia_count);
+    }
+
     return BIO_OK;
 }
 
@@ -295,6 +314,33 @@ int Runtime::restore_state(const BioSerializedState& state) {
     if (!sim_->deserialize(state.data + sizeof(h), h.payload_bytes)) return BIO_ERR_SERIALIZE;
     publish_snapshot_locked(win::now_ns());
     return BIO_OK;
+}
+
+int Runtime::set_mocap_pose(uint32_t mocap_index, const double pos[3],
+                            const double quat_wxyz[4]) {
+    std::lock_guard<std::mutex> lk(sim_mutex_);
+    return sim_->set_mocap_pose(mocap_index, pos, quat_wxyz);
+}
+
+int Runtime::set_body_wrench(uint32_t body_index, const double force[3],
+                             const double torque[3]) {
+    std::lock_guard<std::mutex> lk(sim_mutex_);
+    return sim_->set_body_wrench(body_index, force, torque);
+}
+
+int Runtime::set_gravity(const double gravity[3]) {
+    std::lock_guard<std::mutex> lk(sim_mutex_);
+    return sim_->set_gravity(gravity);
+}
+
+int Runtime::submit_fusimotor(const float* gamma, uint32_t count) {
+    if (!gamma) return BIO_ERR_INVALID_ARGUMENT;
+    if (count != spindle_count_) return BIO_ERR_CHANNEL_MISMATCH;
+    // Lock-free freshest-wins, like activation. A zero-spindle model has an empty
+    // ring; a push of count 0 succeeds but carries nothing. Sequence/time are not
+    // meaningful for gamma (latest-wins), so a monotonic counter suffices.
+    const bool ok = fusimotor_ring_->push(++fusimotor_seq_, 0, count, gamma, nullptr);
+    return ok ? BIO_OK : BIO_ERR_STALE_FRAME;
 }
 
 } // namespace biomech::runtime

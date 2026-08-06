@@ -28,6 +28,8 @@ data class ModelInfo(
     val na: Int,
     val nsite: Int,
     val ntendon: Int,
+    val nspindle: Int,
+    val fusimotorMode: Int,
     val modelTimestepS: Double,
     val activationIntervalS: Double,
     val substepsPerFrame: Int,

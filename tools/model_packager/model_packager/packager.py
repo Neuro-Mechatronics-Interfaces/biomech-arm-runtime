@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import names, profiles, xmlio
+from . import names, profiles, scene as scene_mod, xmlio
 from .manifests import (build_dependency_manifest, build_file_records,
                         build_model_manifest, build_source_provenance, package_hash)
 from .resolver import Graph, PackagerError, _norm, build_graph
@@ -122,7 +122,7 @@ def _atomic_replace(staging: Path, output: Path) -> None:
 def package(entry, output, *, source_root=None, probe=None, model_id="biomech-model",
             display_name="", steps=20, emit_mjb=False, strict_names=False,
             reproducible=True, force=False, dry_run=False, verbose=False,
-            output_profiles=None) -> PackageResult:
+            output_profiles=None, scene=None) -> PackageResult:
     graph = build_graph(entry, source_root)
 
     if dry_run:
@@ -150,6 +150,16 @@ def package(entry, output, *, source_root=None, probe=None, model_id="biomech-mo
     staging_meta = staging / "metadata"
     for d in (staging_model, staging_manifest, staging_meta):
         d.mkdir(parents=True, exist_ok=True)
+
+    # Inject the optional scene block (floor / mocap primitives / dynamic props)
+    # into the ENTRY model before path rewriting + save, so the pre-declared
+    # primitive pool is compiled into the packaged model (mjModel is immutable at
+    # runtime). Injected geoms are primitives with no asset/file refs, so the
+    # rewriter passes over them untouched.
+    scene_summary = None
+    if scene:
+        entry_doc = graph.xml_docs[_norm(graph.entry)]
+        scene_summary = scene_mod.inject_scene(entry_doc.root, scene)
 
     # Build the self-contained model tree: copy assets, then rewrite + save each
     # XML (entry + includes).
@@ -200,6 +210,12 @@ def package(entry, output, *, source_root=None, probe=None, model_id="biomech-mo
 
     _atomic_replace(staging, output)
 
+    warnings = list(name_report.warnings) + profile_warnings
+    if scene_summary:
+        warnings.append(
+            f"scene injected: floor={scene_summary['floor']} "
+            f"mocap={scene_summary['mocap']} dynamic={scene_summary['dynamic']} "
+            f"(validated by the probe as part of the compiled model)")
     return PackageResult(output=output, graph=graph, probe=probe_res, package_hash=pkg_hash,
                          file_records=file_records, name_report=name_report,
-                         warnings=list(name_report.warnings) + profile_warnings)
+                         warnings=warnings)

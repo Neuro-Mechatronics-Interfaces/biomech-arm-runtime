@@ -7,6 +7,11 @@ add_library(biomech SHARED
     simulation/model.cpp
     simulation/simulator.cpp
     state/state_extractor.cpp
+    # Afferent (group-Ia spindle) model + its post-step mjData extractor. The pure-
+    # math spindle.cpp is now compiled into the core lib (the runtime calls it via
+    # the extractor); it remains in biomech_portable for the MuJoCo-free unit test.
+    afferent/spindle.cpp
+    afferent/afferent_extractor.cpp
     windows/hires_clock.cpp)
 
 add_library(biomech::biomech ALIAS biomech)
@@ -37,6 +42,7 @@ biomech_copy_mujoco_runtime(biomech)
 # system or MuJoCo dependency, so it also compiles in the MuJoCo-free CI gate.
 # ---------------------------------------------------------------------------
 add_library(biomech_portable STATIC
+    afferent/spindle.cpp
     replay/activation_recording.cpp
     render/interpolate.cpp
     runtime/output_profile.cpp)

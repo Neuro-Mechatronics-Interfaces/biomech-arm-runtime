@@ -15,6 +15,7 @@ std::string build_manifest_json(const sim::Model& model, const sim::SimConfig& c
     opt.frame_interval_s = cfg.frame_interval_s;
     opt.substeps_per_frame = 0; // derive from the interval (the real policy)
     opt.emit_qacc = cfg.emit_qacc;
+    opt.fusimotor_mode = static_cast<int>(cfg.fusimotor_mode);
     return build_model_manifest_json(model.handle(), opt);
 }
 

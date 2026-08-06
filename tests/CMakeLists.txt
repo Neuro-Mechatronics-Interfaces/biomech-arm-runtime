@@ -43,6 +43,16 @@ target_include_directories(test_output_profile PRIVATE
     ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/include)
 add_test(NAME output_profile COMMAND test_output_profile)
 
+# Spindle (group-Ia) afferent firing model: Prochazka & Gorassini (1998) power-law
+# velocity + length + fusimotor terms. Pure math (no MuJoCo), so it runs in the
+# MuJoCo-free CI gate alongside the transport and substep-scheduler tests.
+add_executable(test_spindle
+    afferent/test_spindle.cpp
+    ${CMAKE_SOURCE_DIR}/src/afferent/spindle.cpp)
+target_include_directories(test_spindle PRIVATE
+    ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME spindle COMMAND test_spindle)
+
 # Active biomechanical regression (Phase 3F): run the native lockstep physcheck
 # on a packaged model when it is present (packaged models are gitignored and
 # regenerated, so this is conditional rather than a hard dependency). Verified

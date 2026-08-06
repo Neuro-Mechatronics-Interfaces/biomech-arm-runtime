@@ -46,7 +46,7 @@ extern "C" {
  * Versioning
  * -------------------------------------------------------------------------- */
 #define BIOMECH_ABI_VERSION_MAJOR 0
-#define BIOMECH_ABI_VERSION_MINOR 2
+#define BIOMECH_ABI_VERSION_MINOR 3
 #define BIOMECH_ABI_VERSION_PATCH 0
 
 /* Returns the ABI version the loaded library was built with, packed as
@@ -99,6 +99,18 @@ typedef enum BioMissingInputPolicy {
     BIO_MISSING_DECAY           = 2, /* decay toward zero immediately            */
     BIO_MISSING_ZERO            = 3  /* snap to zero immediately                 */
 } BioMissingInputPolicy;
+
+/* How the muscle-spindle (group-Ia) afferent block is driven (ABI minor 3). The
+ * afferent firing estimate is physiologically meaningless without a fusimotor
+ * (gamma / efferent) state, so it is GATED on a mode: BIO_FUSIMOTOR_OFF leaves
+ * every afferent_ia entry as NaN and the block flagged unavailable. See
+ * docs/extrinsic_forces_and_afferents.md and src/afferent/spindle.hpp. */
+typedef enum BioFusimotorMode {
+    BIO_FUSIMOTOR_OFF         = 0, /* afferent block disabled (afferent_ia = NaN)   */
+    BIO_FUSIMOTOR_STATIC_BIAS = 1, /* fixed static fusimotor bias only              */
+    BIO_FUSIMOTOR_FROM_ALPHA  = 2, /* dynamic term derived from ctrl/excitation     */
+    BIO_FUSIMOTOR_EXPLICIT    = 3  /* caller supplies per-spindle gamma each frame  */
+} BioFusimotorMode;
 
 /* --------------------------------------------------------------------------
  * Configuration passed to bio_create.
@@ -160,10 +172,17 @@ typedef struct BioConfig {
     /* If nonzero, qacc is included in every state snapshot (costs a copy). */
     uint32_t emit_qacc;
 
+    /* How the muscle-spindle afferent block is driven (BioFusimotorMode, ABI
+     * minor 3). 0 (BIO_FUSIMOTOR_OFF) leaves the afferent output disabled, so a
+     * zero-initialized legacy caller keeps the pre-0.3 behavior (no afferent_ia).
+     * Consumed one reserved slot; the struct size is unchanged. */
+    uint32_t fusimotor_mode;
+
     /* Reserved for future additive fields; must be zeroed by the caller.
-     * (Reduced from 8 to 6 when activation_interval_s consumed two slots; the
-     * struct size is unchanged so a zero-initialized caller stays compatible.) */
-    uint32_t reserved[6];
+     * (Reduced from 8 to 6 when activation_interval_s consumed two slots, then to
+     * 5 when fusimotor_mode consumed one; the struct size is unchanged so a
+     * zero-initialized caller stays compatible.) */
+    uint32_t reserved[5];
 } BioConfig;
 
 /* --------------------------------------------------------------------------
@@ -247,6 +266,16 @@ typedef struct BioStateFrame {
 
     /* Raw configured MuJoCo sensor outputs (mjData.sensordata), passthrough. */
     const double* sensordata;       uint32_t sensordata_count;
+
+    /* ---- ABI minor 3 (appended; size-gated on struct_size) -----------------
+     * Estimated group-Ia (muscle-spindle) afferent firing rate, one value per
+     * spindle muscle, in impulses/s. The spindle-muscle set, per-muscle params,
+     * and the active fusimotor mode are published once in the manifest
+     * ("afferent" section). An entry is NaN where the fusimotor mode is
+     * BIO_FUSIMOTOR_OFF (afferent block disabled). These pointers are written
+     * only when the caller's struct_size is large enough to hold them; a caller
+     * compiled against ABI minor <= 2 (smaller struct) never sees them. */
+    const double* afferent_ia;      uint32_t afferent_ia_count;
 } BioStateFrame;
 
 typedef enum BioStateFlags {
@@ -336,6 +365,62 @@ BIOMECH_API int bio_restore_state(BioHandle* h, const BioSerializedState* state)
  * BIO_OK. This does not exist to replace the threaded loop; it is the lockstep
  * entry point the wall-clock loop cannot provide. */
 BIOMECH_API int bio_step_frame(BioHandle* h, uint32_t frames);
+
+/* --------------------------------------------------------------------------
+ * Extrinsic forces, resting surfaces, gravity (ABI minor 3).
+ *
+ * These are low-rate CONTROL-PLANE operations, not per-frame real-time input:
+ * they are staged under the same mutex discipline as bio_reset (applied at the
+ * next step boundary), NOT routed through the lock-free activation ring. Each
+ * call stages a change that the simulation thread copies into mjData before the
+ * next mj_step; the change persists until overwritten.
+ *
+ * Scene primitives (mocap bodies) and their indices, plus the addressable body
+ * list, are published in the manifest ("scene" and "bodies" sections). Because
+ * mjModel is immutable after compile, the primitive pool is fixed at package
+ * time; you position/enable primitives, you do not create them at runtime.
+ *
+ * NOTE: bio_save_state / bio_restore_state use mjSTATE_INTEGRATION, which does
+ * NOT include mocap_pos/quat or xfrc_applied unless format_version >= 2 blobs
+ * are used; a held load / placed surface must otherwise be re-applied by the
+ * caller after a restore. See docs/extrinsic_forces_and_afferents.md. */
+
+/* Place a kinematically-anchored scene primitive (mocap body) in the world
+ * frame. `mocap_index` is the 0-based index from the manifest "scene.mocap"
+ * list (== mjData mocap slot), NOT a body id. `quat_wxyz` is (w,x,y,z) and need
+ * not be normalized (the runtime normalizes it). Applied at the next step
+ * boundary; persists until changed. Returns BIO_ERR_INVALID_ARGUMENT for a bad
+ * handle/pointer or an out-of-range index. */
+BIOMECH_API int bio_set_mocap_pose(BioHandle* h, uint32_t mocap_index,
+                                   const double pos[3], const double quat_wxyz[4]);
+
+/* Apply a persistent external wrench (force + torque) to a body in the world
+ * frame (writes mjData.xfrc_applied). All-zero clears it. This is the general
+ * extrinsic-load hook: a resting-surface reaction, a custom gravity vector on
+ * the hand, or a load on a digit. `body_index` is a MuJoCo body id from the
+ * manifest "bodies" list (0 = world; rejected). MuJoCo does not auto-clear
+ * xfrc_applied, so a held load persists correctly across frames until changed.
+ * Returns BIO_ERR_INVALID_ARGUMENT for a bad handle/pointer or index. */
+BIOMECH_API int bio_set_body_wrench(BioHandle* h, uint32_t body_index,
+                                    const double force[3], const double torque[3]);
+
+/* Override the global gravity vector (m/s^2), writing mjModel.opt.gravity. Safe
+ * to mutate between steps under the sim mutex. Returns BIO_ERR_INVALID_ARGUMENT
+ * for a bad handle/pointer. */
+BIOMECH_API int bio_set_gravity(BioHandle* h, const double gravity[3]);
+
+/* --------------------------------------------------------------------------
+ * Fusimotor (efferent) input for the afferent block (ABI minor 3).
+ *
+ * Enqueue per-spindle static gamma drive, one value per spindle muscle (the set
+ * and order are published in the manifest "afferent" section), each normally in
+ * [0,1]. Mirrors bio_submit_activation exactly: non-blocking, lock-free
+ * (a second SPSC ring), freshest-wins, the arrays are copied so the caller may
+ * reuse them immediately. Required for BIO_FUSIMOTOR_EXPLICIT; ignored (but
+ * accepted) in the other modes. `count` must equal the manifest spindle-muscle
+ * count or BIO_ERR_CHANNEL_MISMATCH is returned. If the model has no spindle
+ * muscles this returns BIO_ERR_CHANNEL_MISMATCH for any nonzero count. */
+BIOMECH_API int bio_submit_fusimotor(BioHandle* h, const float* gamma, uint32_t count);
 
 /* Stop the simulation thread (if any), free mjData/mjModel, and destroy the
  * handle. Safe to call with NULL. */

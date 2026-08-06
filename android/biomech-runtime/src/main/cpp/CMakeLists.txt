@@ -102,6 +102,10 @@ add_library(biomech_android SHARED
     ${SRC}/simulation/model.cpp
     ${SRC}/simulation/simulator.cpp
     ${SRC}/state/state_extractor.cpp
+    # Afferent (group-Ia spindle) model + its post-step mjData extractor (ABI
+    # minor 3): the runtime now calls into these, so they must be in the .so.
+    ${SRC}/afferent/spindle.cpp
+    ${SRC}/afferent/afferent_extractor.cpp
     ${SRC}/replay/activation_recording.cpp
     ${SRC}/windows/hires_clock.cpp
     biomech_jni.cpp)

@@ -28,6 +28,7 @@ internal object NativeBridge {
         intervalS: Double,
         startRunning: Boolean,
         emitQacc: Boolean,
+        fusimotorMode: Int,
     ): Long
 
     external fun manifestJson(handle: Long): String
@@ -56,9 +57,17 @@ internal object NativeBridge {
         sitePose: DoubleArray,
         siteVel: DoubleArray,
         contactForce: DoubleArray,
+        afferentIa: DoubleArray,
     ): Int
 
     external fun stepFrame(handle: Long, frames: Int): Int
+
+    // Extrinsic forces / scene / gravity (ABI minor 3).
+    external fun setMocapPose(handle: Long, mocapIndex: Int, pos: DoubleArray, quatWxyz: DoubleArray): Int
+    external fun setBodyWrench(handle: Long, bodyIndex: Int, force: DoubleArray, torque: DoubleArray): Int
+    external fun setGravity(handle: Long, gravity: DoubleArray): Int
+    // Fusimotor (efferent) input for the afferent block (ABI minor 3).
+    external fun submitFusimotor(handle: Long, gamma: FloatArray): Int
     external fun reset(
         handle: Long,
         useKeyframe: Boolean,

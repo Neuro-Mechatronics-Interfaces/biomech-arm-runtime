@@ -29,6 +29,7 @@ struct Dims {
     uint32_t ntendon = 0; // ten_length / ten_velocity
     uint32_t nsite = 0;   // selected sites for pose/vel/contact
     uint32_t nsensordata = 0;
+    uint32_t nspindle = 0; // muscle-spindle afferent channels (<= nu)
     bool emit_qacc = false;
 };
 
@@ -58,6 +59,7 @@ struct StateSnapshot {
     std::vector<double> site_vel;      // 6 * nsite (vx,vy,vz, wx,wy,wz)
     std::vector<double> contact_force; // 3 * nsite (fx,fy,fz), world frame
     std::vector<double> sensordata;
+    std::vector<double> afferent_ia;   // nspindle group-Ia rates (imp/s), NaN if off
 
     void allocate(const Dims& d) {
         qpos.assign(d.nq, 0.0);
@@ -73,6 +75,7 @@ struct StateSnapshot {
         site_vel.assign(6u * d.nsite, 0.0);
         contact_force.assign(3u * d.nsite, 0.0);
         sensordata.assign(d.nsensordata, 0.0);
+        afferent_ia.assign(d.nspindle, 0.0);
     }
 };
 

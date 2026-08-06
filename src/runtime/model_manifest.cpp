@@ -5,6 +5,7 @@
 #include <sstream>
 #include <string>
 
+#include "afferent/spindle.hpp"
 #include "simulation/substep_scheduler.hpp"
 
 namespace biomech::runtime {
@@ -196,6 +197,84 @@ std::string build_model_manifest_json(const mjModel* m, const ModelManifestOptio
     }
     j << "\n  ],\n";
 
+    // Scene primitives (ABI minor 3): the pre-declared, runtime-positionable pool.
+    // "mocap" lists kinematically-anchored bodies addressable by bio_set_mocap_pose
+    // via their 0-based mocap index (== mjData mocap slot); "dynamic_bodies" lists
+    // free-joint props that fall under gravity. Both also carry the MuJoCo body id
+    // so bio_set_body_wrench can target them. The pool size is fixed at package
+    // time (mjModel is immutable); enable/disable a primitive by moving it or
+    // zeroing contype/conaffinity, never by adding geometry at runtime.
+    j << "  \"scene\": {\n    \"mocap\": [";
+    {
+        bool first = true;
+        for (int b = 0; b < m->nbody; ++b) {
+            const int mid = m->body_mocapid[b];
+            if (mid < 0) continue;
+            if (!first) j << ",";
+            first = false;
+            j << "\n      {\"mocap_index\":" << mid << ",\"body_id\":" << b << ",\"name\":\""
+              << esc(name_or(m, mjOBJ_BODY, b, "body_")) << "\"}";
+        }
+    }
+    j << "\n    ],\n    \"dynamic_bodies\": [";
+    {
+        bool first = true;
+        for (int b = 1; b < m->nbody; ++b) { // skip world body 0
+            const int adr = m->body_jntadr[b];
+            const bool freejoint = (m->body_jntnum[b] >= 1 && adr >= 0 &&
+                                    m->jnt_type[adr] == mjJNT_FREE);
+            if (!freejoint) continue;
+            if (!first) j << ",";
+            first = false;
+            j << "\n      {\"body_id\":" << b << ",\"name\":\""
+              << esc(name_or(m, mjOBJ_BODY, b, "body_")) << "\"}";
+        }
+    }
+    j << "\n    ]\n  },\n";
+
+    // Afferent (muscle-spindle group-Ia) block (ABI minor 3). Publishes the active
+    // fusimotor mode and, per MUSCLE actuator, the drive index and spindle params
+    // used by afferent_ia. Muscle detection matches activation_channels' is_muscle
+    // (transmission gain/bias == MUSCLE, never names). The drive is
+    // actuator_length/velocity (fibre-ish), scaled by length_scale into the params'
+    // units (mm by default). l_ref = actuator_length0 (rest) so the length term is
+    // zero at rest; l0 = optimal fibre length. Default coefficients reproduce the
+    // Prochazka & Gorassini hamstring fit and are NOT calibrated for arm muscles.
+    {
+        const biomech::afferent::SpindleParams def; // default (hamstring) coefficients
+        j << "  \"afferent\": {\n    \"fusimotor_mode\": ";
+        if (opt.fusimotor_mode < 0) j << "null";
+        else j << opt.fusimotor_mode;
+        j << ",\n    \"units\": \"length_mm_velocity_mm_per_s\","
+          << "\n    \"calibration_note\": \"default coefficients are the Prochazka & "
+             "Gorassini hamstring fit; recalibrate per muscle for an arm model\","
+          << "\n    \"spindle_muscles\": [";
+        bool first = true;
+        int sidx = 0;
+        for (int i = 0; i < m->nu; ++i) {
+            const bool is_muscle = (m->actuator_gaintype[i] == mjGAIN_MUSCLE) ||
+                                   (m->actuator_biastype[i] == mjBIAS_MUSCLE);
+            if (!is_muscle) continue;
+            const double lr0 = m->actuator_lengthrange[2 * i + 0];
+            const double lr1 = m->actuator_lengthrange[2 * i + 1];
+            const double r0 = m->actuator_gainprm[i * mjNGAIN + 0];
+            const double r1 = m->actuator_gainprm[i * mjNGAIN + 1];
+            const double rspan = r1 - r0, lspan = lr1 - lr0;
+            const double length_scale = 1000.0;
+            double l0 = (rspan > 1e-9 && lspan > 0.0) ? (lspan / rspan) : m->actuator_length0[i];
+            const double l_ref = m->actuator_length0[i] * length_scale;
+            if (!first) j << ",";
+            first = false;
+            j << "\n      {\"index\":" << sidx++ << ",\"actuator_id\":" << i << ",\"name\":\""
+              << esc(name_or(m, mjOBJ_ACTUATOR, i, "actuator_")) << "\""
+              << ",\"l0\":" << l0 << ",\"l_ref\":" << l_ref << ",\"length_scale\":" << length_scale
+              << ",\"params\":{\"k_v\":" << def.k_v << ",\"p_v\":" << def.p_v
+              << ",\"k_l\":" << def.k_l << ",\"bias\":" << def.bias << ",\"k_emg\":" << def.k_emg
+              << ",\"rate_max\":" << def.rate_max << "}}";
+        }
+        j << "\n    ]\n  },\n";
+    }
+
     // State-field dictionary (see docs/state_fields.md).
     j << "  \"state_fields\": [";
     {
@@ -222,6 +301,14 @@ std::string build_model_manifest_json(const mjModel* m, const ModelManifestOptio
               "per site: fx,fy,fz (first-pass summary)");
         field(j, first, "sensordata", m->nsensordata, "sensor_dependent", "sensor",
               "configured MuJoCo sensors, passthrough");
+        // afferent_ia count == number of muscle actuators (spindle muscles).
+        long nspindle = 0;
+        for (int i = 0; i < m->nu; ++i)
+            if ((m->actuator_gaintype[i] == mjGAIN_MUSCLE) ||
+                (m->actuator_biastype[i] == mjBIAS_MUSCLE))
+                ++nspindle;
+        field(j, first, "afferent_ia", nspindle, "imp_per_s", "muscle",
+              "group-Ia spindle firing rate per spindle muscle; NaN if fusimotor off");
     }
     j << "\n  ]\n";
 

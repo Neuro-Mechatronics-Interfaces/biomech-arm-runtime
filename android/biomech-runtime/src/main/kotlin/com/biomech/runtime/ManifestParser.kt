@@ -56,6 +56,16 @@ internal object ManifestParser {
         // pass to pollState even before packages declare profiles.
         if (profiles.isEmpty()) profiles += DEFAULT_PROFILE
 
+        // Afferent (muscle-spindle) block: count of spindle muscles == afferent_ia
+        // length, plus the active fusimotor mode (BioFusimotorMode; -1 if absent).
+        var nspindle = 0
+        var fusimotorMode = -1
+        val aff = rt.optJSONObject("afferent")
+        if (aff != null) {
+            nspindle = aff.optJSONArray("spindle_muscles")?.length() ?: 0
+            fusimotorMode = if (aff.isNull("fusimotor_mode")) -1 else aff.optInt("fusimotor_mode", -1)
+        }
+
         return ModelInfo(
             modelId = modelId.ifEmpty { "unknown" },
             packageHash = packageHash,
@@ -66,6 +76,8 @@ internal object ManifestParser {
             na = counts.optInt("na"),
             nsite = counts.optInt("nsite"),
             ntendon = counts.optInt("ntendon"),
+            nspindle = nspindle,
+            fusimotorMode = fusimotorMode,
             modelTimestepS = rt.optDouble("physics_timestep_s", 0.002),
             activationIntervalS = rt.optDouble("activation_interval_s", 0.010),
             substepsPerFrame = rt.optInt("substeps_per_frame", 0),

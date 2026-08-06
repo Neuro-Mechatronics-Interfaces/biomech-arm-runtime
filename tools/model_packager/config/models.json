@@ -39,6 +39,16 @@
       "display_name": "MyoArm (full)",
       "verified_family": "arm",
       "note": "Full right-arm+hand entry. Uses human_lowpoly_nohand.stl body geom + assets/myoarm_body.xml chain; includes shared scene.",
+      "scene": {
+        "_comment": "Extrinsic-force / resting-surface primitive pool (Feature A). floor is a static ground plane; mocap_primitives are kinematically-anchored surfaces the runtime repositions via bio_set_mocap_pose (addressed by 0-based mocap index in scene.mocap); dynamic_props are free-joint bodies that fall under gravity. Collision defaults: scene primitives collide with the arm (contype/conaffinity default 1/1) but not each other (scene contype 2, conaffinity 1). Positions are placeholders to be verified on a MuJoCo machine. NOTE: myoarm already includes the shared myosuite_scene floor/logo; keep floor:false here to avoid a duplicate ground plane.",
+        "floor": false,
+        "mocap_primitives": [
+          {"name": "rest_surface", "type": "box", "size": [0.25, 0.2, 0.02], "pos": [0.35, -0.1, 0.75], "rgba": [0.55, 0.6, 0.85, 0.5]}
+        ],
+        "dynamic_props": [
+          {"name": "prop_ball", "type": "sphere", "size": [0.03], "pos": [0.35, -0.1, 1.0], "mass": 0.08, "rgba": [0.85, 0.5, 0.4, 1]}
+        ]
+      },
       "output_profiles": {
         "online_emg_default": {
           "sites": ["THtip", "IFtip", "MFtip", "RFtip", "LFtip", "R.Shoulder_marker", "R.Elbow.Lateral_marker", "R.Elbow.Medial_marker", "R.Ulna_marker", "R.Radius_marker", "R.Forearm_marker"],

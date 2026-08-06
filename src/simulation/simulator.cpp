@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 
+#include "afferent/afferent_extractor.hpp"
 #include "state/state_extractor.hpp"
 
 namespace biomech::sim {
@@ -26,9 +27,10 @@ bool all_finite(const double* v, int n) {
 
 } // namespace
 
-Simulator::Simulator(Model& model, transport::SpscActivationRing& ring, const SimConfig& cfg,
+Simulator::Simulator(Model& model, transport::SpscActivationRing& ring,
+                     transport::SpscActivationRing& fusimotor_ring, const SimConfig& cfg,
                      std::string& error)
-    : model_(model), ring_(ring), cfg_(cfg) {
+    : model_(model), ring_(ring), fusimotor_ring_(fusimotor_ring), cfg_(cfg) {
     stepper_.configure(cfg_.frame_interval_s, model_.timestep_s());
     d_ = mj_makeData(model_.handle());
     if (!d_) {
@@ -38,6 +40,17 @@ Simulator::Simulator(Model& model, transport::SpscActivationRing& ring, const Si
     excitation_.assign(model_.dims().nu, 0.0);
     last_validity_.assign(model_.dims().nu, 1);
     last_warning_total_ = total_warnings(d_);
+
+    // Extrinsic-force / scene staging buffers, sized to the immutable model.
+    const mjModel* m = model_.handle();
+    staged_mocap_pos_.assign(static_cast<size_t>(m->nmocap) * 3, 0.0);
+    staged_mocap_quat_.assign(static_cast<size_t>(m->nmocap) * 4, 0.0);
+    mocap_set_.assign(static_cast<size_t>(m->nmocap), 0);
+    staged_xfrc_.assign(static_cast<size_t>(m->nbody) * 6, 0.0);
+
+    // Per-spindle fusimotor gamma, default full drive (1.0) so STATIC_BIAS fires
+    // at the paper's static bias before any explicit gamma arrives.
+    fusimotor_.assign(model_.spindle_muscles().size(), 1.0);
 }
 
 Simulator::~Simulator() {
@@ -54,6 +67,7 @@ void Simulator::reset(int keyframe_index, bool clear_counters) {
 
     std::fill(excitation_.begin(), excitation_.end(), 0.0);
     std::fill(last_validity_.begin(), last_validity_.end(), uint8_t{1});
+    std::fill(fusimotor_.begin(), fusimotor_.end(), 1.0); // back to full static drive
     have_applied_ = false;
     applied_sequence_ = 0;
     input_source_time_ns_ = 0;
@@ -148,13 +162,147 @@ void Simulator::write_ctrl_to_data() {
     }
 }
 
+void Simulator::apply_fusimotor() {
+    // Latest-wins drain of the fusimotor ring into the persistent per-spindle
+    // gamma. Only EXPLICIT mode consumes it, but draining unconditionally keeps
+    // the ring from filling if a caller submits in another mode. Mismatched
+    // counts are ignored (the runtime already rejects those at submit time).
+    uint64_t skipped = 0;
+    if (fusimotor_ring_.pop_latest(fusi_scratch_, &skipped)) {
+        if (fusi_scratch_.channel_count == fusimotor_.size()) {
+            for (size_t i = 0; i < fusimotor_.size(); ++i)
+                fusimotor_[i] = fusi_scratch_.excitation[i];
+        }
+    }
+}
+
+void Simulator::apply_extrinsic() {
+    mjModel* m = model_.handle();
+
+    // Kinematically-anchored scene primitives: copy each caller-placed mocap pose
+    // into mjData (mocap bodies are driven purely by mocap_pos/quat).
+    for (int i = 0; i < m->nmocap; ++i) {
+        if (!mocap_set_[i]) continue;
+        d_->mocap_pos[3 * i + 0] = staged_mocap_pos_[3 * i + 0];
+        d_->mocap_pos[3 * i + 1] = staged_mocap_pos_[3 * i + 1];
+        d_->mocap_pos[3 * i + 2] = staged_mocap_pos_[3 * i + 2];
+        d_->mocap_quat[4 * i + 0] = staged_mocap_quat_[4 * i + 0];
+        d_->mocap_quat[4 * i + 1] = staged_mocap_quat_[4 * i + 1];
+        d_->mocap_quat[4 * i + 2] = staged_mocap_quat_[4 * i + 2];
+        d_->mocap_quat[4 * i + 3] = staged_mocap_quat_[4 * i + 3];
+    }
+
+    // Persistent external wrenches. MuJoCo never auto-clears xfrc_applied, so we
+    // own the whole buffer: copying the staged copy each frame makes a cleared
+    // (zeroed) entry actually zero the applied force, and a held load persist.
+    if (any_xfrc_)
+        std::memcpy(d_->xfrc_applied, staged_xfrc_.data(), staged_xfrc_.size() * sizeof(double));
+
+    // Global gravity override (model field, safe to mutate between steps).
+    if (gravity_set_) {
+        m->opt.gravity[0] = staged_gravity_[0];
+        m->opt.gravity[1] = staged_gravity_[1];
+        m->opt.gravity[2] = staged_gravity_[2];
+    }
+}
+
+void Simulator::extract_afferents(state::StateSnapshot& out) {
+    const auto& muscles = model_.spindle_muscles();
+    if (muscles.empty()) {
+        out.afferent_ia.clear();
+        return;
+    }
+
+    // Map the ABI fusimotor mode to the spindle model's mode plus the gamma / EMG
+    // drive sources. OFF -> NaN (block unavailable). STATIC_BIAS -> full static
+    // bias (gamma defaults to 1.0). FROM_ALPHA -> static bias + an alpha/EMG-linked
+    // term taken from each muscle's applied excitation. EXPLICIT -> static bias
+    // scaled by the caller-supplied per-spindle gamma.
+    afferent::FusimotorMode amode = afferent::FusimotorMode::kDisabled;
+    const std::vector<double>* gamma = nullptr;
+    static const std::vector<double> kEmpty;
+
+    switch (cfg_.fusimotor_mode) {
+        case BIO_FUSIMOTOR_OFF:
+            out.afferent_ia.assign(muscles.size(), std::nan(""));
+            return;
+        case BIO_FUSIMOTOR_STATIC_BIAS:
+            amode = afferent::FusimotorMode::kStaticBias;
+            gamma = &kEmpty; // gamma = 1.0
+            break;
+        case BIO_FUSIMOTOR_FROM_ALPHA:
+            amode = afferent::FusimotorMode::kLinkedEmg;
+            gamma = &kEmpty; // gamma = 1.0; EMG carries the dynamic term
+            emg_scratch_.resize(muscles.size());
+            for (size_t k = 0; k < muscles.size(); ++k)
+                emg_scratch_[k] = excitation_[muscles[k].actuator_id];
+            break;
+        case BIO_FUSIMOTOR_EXPLICIT:
+        default:
+            amode = afferent::FusimotorMode::kStaticBias;
+            gamma = &fusimotor_;
+            break;
+    }
+
+    const std::vector<double>& emg =
+        (cfg_.fusimotor_mode == BIO_FUSIMOTOR_FROM_ALPHA) ? emg_scratch_ : kEmpty;
+    afferent::extract_ia(d_, muscles, amode, *gamma, emg, out.afferent_ia);
+}
+
+int Simulator::set_mocap_pose(uint32_t mocap_index, const double pos[3],
+                              const double quat_wxyz[4]) {
+    const mjModel* m = model_.handle();
+    if (!pos || !quat_wxyz || mocap_index >= static_cast<uint32_t>(m->nmocap))
+        return BIO_ERR_INVALID_ARGUMENT;
+    const uint32_t i = mocap_index;
+    staged_mocap_pos_[3 * i + 0] = pos[0];
+    staged_mocap_pos_[3 * i + 1] = pos[1];
+    staged_mocap_pos_[3 * i + 2] = pos[2];
+    double q[4] = {quat_wxyz[0], quat_wxyz[1], quat_wxyz[2], quat_wxyz[3]};
+    if (mju_normalize4(q) < mjMINVAL) { q[0] = 1.0; q[1] = q[2] = q[3] = 0.0; }
+    staged_mocap_quat_[4 * i + 0] = q[0];
+    staged_mocap_quat_[4 * i + 1] = q[1];
+    staged_mocap_quat_[4 * i + 2] = q[2];
+    staged_mocap_quat_[4 * i + 3] = q[3];
+    mocap_set_[i] = 1;
+    return BIO_OK;
+}
+
+int Simulator::set_body_wrench(uint32_t body_index, const double force[3],
+                               const double torque[3]) {
+    const mjModel* m = model_.handle();
+    // Body 0 is the world body; applying a wrench to it is meaningless.
+    if (!force || !torque || body_index == 0 || body_index >= static_cast<uint32_t>(m->nbody))
+        return BIO_ERR_INVALID_ARGUMENT;
+    const uint32_t b = body_index;
+    staged_xfrc_[6 * b + 0] = force[0];
+    staged_xfrc_[6 * b + 1] = force[1];
+    staged_xfrc_[6 * b + 2] = force[2];
+    staged_xfrc_[6 * b + 3] = torque[0];
+    staged_xfrc_[6 * b + 4] = torque[1];
+    staged_xfrc_[6 * b + 5] = torque[2];
+    any_xfrc_ = true;
+    return BIO_OK;
+}
+
+int Simulator::set_gravity(const double gravity[3]) {
+    if (!gravity) return BIO_ERR_INVALID_ARGUMENT;
+    staged_gravity_[0] = gravity[0];
+    staged_gravity_[1] = gravity[1];
+    staged_gravity_[2] = gravity[2];
+    gravity_set_ = true;
+    return BIO_OK;
+}
+
 bool Simulator::run_frame(int64_t now_ns, state::StateSnapshot& out) {
     const mjModel* m = model_.handle();
 
     uint32_t frame_flags = 0;
 
     apply_activation(now_ns);
+    apply_fusimotor();
     write_ctrl_to_data();
+    apply_extrinsic(); // stage mocap/xfrc/gravity into mjData before stepping
 
     // Number of physics steps for this frame is derived so that simulated time
     // advanced per frame tracks the activation interval with no long-run drift,
@@ -190,6 +338,7 @@ bool Simulator::run_frame(int64_t now_ns, state::StateSnapshot& out) {
     counters_.frame_index = frame_index_;
 
     state::extract(m, d_, model_.site_ids(), cfg_.emit_qacc, out);
+    extract_afferents(out);
 
     out.flags = frame_flags | BIO_STATE_VALID;
     out.applied_sequence = applied_sequence_;
@@ -207,6 +356,7 @@ bool Simulator::run_frame(int64_t now_ns, state::StateSnapshot& out) {
 void Simulator::snapshot_only(int64_t now_ns, state::StateSnapshot& out) {
     const mjModel* m = model_.handle();
     state::extract(m, d_, model_.site_ids(), cfg_.emit_qacc, out);
+    extract_afferents(out);
     out.flags = BIO_STATE_VALID | (diverged_ ? BIO_STATE_DIVERGED : 0u);
     out.applied_sequence = applied_sequence_;
     out.input_source_time_ns = input_source_time_ns_;
@@ -218,15 +368,31 @@ void Simulator::snapshot_only(int64_t now_ns, state::StateSnapshot& out) {
     out.counters = counters_;
 }
 
+size_t Simulator::scene_state_bytes() const {
+    const mjModel* m = model_.handle();
+    const size_t n = static_cast<size_t>(m->nmocap) * 3 + static_cast<size_t>(m->nmocap) * 4 +
+                     static_cast<size_t>(m->nbody) * 6;
+    return n * sizeof(mjtNum);
+}
+
 size_t Simulator::serialize(uint8_t* buf, size_t cap) const {
     const mjModel* m = model_.handle();
     const int nstate = mj_stateSize(m, mjSTATE_INTEGRATION);
-    const size_t bytes = static_cast<size_t>(nstate) * sizeof(mjtNum);
+    const size_t integ_bytes = static_cast<size_t>(nstate) * sizeof(mjtNum);
+    // mjSTATE_INTEGRATION covers qpos/qvel/act/time but NOT mocap_pos/quat or
+    // xfrc_applied; append those so scene placement and held loads survive a
+    // save/restore round trip (blob format_version 2).
+    const size_t bytes = integ_bytes + scene_state_bytes();
     if (buf && cap >= bytes) {
-        // mj_getState writes mjtNum; buffer may be unaligned, so stage locally.
         std::vector<mjtNum> tmp(static_cast<size_t>(nstate));
         mj_getState(m, d_, tmp.data(), mjSTATE_INTEGRATION);
-        std::memcpy(buf, tmp.data(), bytes);
+        std::memcpy(buf, tmp.data(), integ_bytes);
+        size_t off = integ_bytes;
+        std::memcpy(buf + off, d_->mocap_pos, static_cast<size_t>(m->nmocap) * 3 * sizeof(mjtNum));
+        off += static_cast<size_t>(m->nmocap) * 3 * sizeof(mjtNum);
+        std::memcpy(buf + off, d_->mocap_quat, static_cast<size_t>(m->nmocap) * 4 * sizeof(mjtNum));
+        off += static_cast<size_t>(m->nmocap) * 4 * sizeof(mjtNum);
+        std::memcpy(buf + off, d_->xfrc_applied, static_cast<size_t>(m->nbody) * 6 * sizeof(mjtNum));
     }
     return bytes;
 }
@@ -234,11 +400,30 @@ size_t Simulator::serialize(uint8_t* buf, size_t cap) const {
 bool Simulator::deserialize(const uint8_t* buf, size_t size) {
     const mjModel* m = model_.handle();
     const int nstate = mj_stateSize(m, mjSTATE_INTEGRATION);
-    const size_t bytes = static_cast<size_t>(nstate) * sizeof(mjtNum);
+    const size_t integ_bytes = static_cast<size_t>(nstate) * sizeof(mjtNum);
+    const size_t bytes = integ_bytes + scene_state_bytes();
     if (!buf || size != bytes) return false;
     std::vector<mjtNum> tmp(static_cast<size_t>(nstate));
-    std::memcpy(tmp.data(), buf, bytes);
+    std::memcpy(tmp.data(), buf, integ_bytes);
     mj_setState(m, d_, tmp.data(), mjSTATE_INTEGRATION);
+
+    // Restore mocap poses + applied wrenches, then re-stage them so the next
+    // apply_extrinsic() re-applies the same values instead of overwriting them.
+    size_t off = integ_bytes;
+    const size_t mp = static_cast<size_t>(m->nmocap) * 3 * sizeof(mjtNum);
+    const size_t mq = static_cast<size_t>(m->nmocap) * 4 * sizeof(mjtNum);
+    const size_t xf = static_cast<size_t>(m->nbody) * 6 * sizeof(mjtNum);
+    std::memcpy(d_->mocap_pos, buf + off, mp);
+    std::memcpy(staged_mocap_pos_.data(), buf + off, mp);
+    off += mp;
+    std::memcpy(d_->mocap_quat, buf + off, mq);
+    std::memcpy(staged_mocap_quat_.data(), buf + off, mq);
+    off += mq;
+    std::memcpy(d_->xfrc_applied, buf + off, xf);
+    std::memcpy(staged_xfrc_.data(), buf + off, xf);
+    std::fill(mocap_set_.begin(), mocap_set_.end(), uint8_t{1});
+    any_xfrc_ = true;
+
     mj_forward(m, d_);
     diverged_ = false;
     last_warning_total_ = total_warnings(d_);

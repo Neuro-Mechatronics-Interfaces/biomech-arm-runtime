@@ -13,6 +13,8 @@ package com.biomech.runtime
  *  - [sitePose] 7 doubles/site: px,py,pz, qw,qx,qy,qz (world)
  *  - [siteVel] 6 doubles/site: vx,vy,vz, wx,wy,wz (world)
  *  - [contactForce] 3 doubles/site: fx,fy,fz (world)
+ *  - [afferentIa] group-Ia spindle firing rate (imp/s) per spindle muscle; NaN
+ *    where the fusimotor mode is off (empty if the model has no muscle actuators)
  */
 data class BiomechState(
     val flags: Int,
@@ -40,6 +42,7 @@ data class BiomechState(
     val sitePose: DoubleArray,
     val siteVel: DoubleArray,
     val contactForce: DoubleArray,
+    val afferentIa: DoubleArray = DoubleArray(0),
 ) {
     val isValid: Boolean get() = flags and FLAG_VALID != 0
     val isMissingInput: Boolean get() = flags and FLAG_MISSING_INPUT != 0

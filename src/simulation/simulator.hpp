@@ -35,12 +35,18 @@ struct SimConfig {
     double missing_decay_tau_ms = 50.0;
     double stale_threshold_ms = 200.0;
     bool emit_qacc = false;
+    // How the muscle-spindle afferent block is driven (ABI minor 3). OFF leaves
+    // every afferent_ia entry as NaN and the block unavailable.
+    BioFusimotorMode fusimotor_mode = BIO_FUSIMOTOR_OFF;
 };
 
 class Simulator {
 public:
-    // Borrows `model` and the input `ring` (both owned by the runtime).
-    Simulator(Model& model, transport::SpscActivationRing& ring, const SimConfig& cfg,
+    // Borrows `model`, the activation input `ring`, and the fusimotor input
+    // `fusimotor_ring` (all owned by the runtime). The fusimotor ring is sized to
+    // the model's spindle-muscle count and carries per-spindle gamma drive.
+    Simulator(Model& model, transport::SpscActivationRing& ring,
+              transport::SpscActivationRing& fusimotor_ring, const SimConfig& cfg,
               std::string& error);
     ~Simulator();
     Simulator(const Simulator&) = delete;
@@ -73,12 +79,26 @@ public:
     // Report a physics-loop deadline miss (frame took longer than its period).
     void note_deadline_miss() { ++counters_.deadline_miss; }
 
+    // Control-plane extrinsic-force / scene setters (ABI minor 3). Called by the
+    // runtime while holding sim_mutex_ (mutually excluded with run_frame), so they
+    // stage into buffers the sim thread applies before the next mj_step. Each
+    // returns BIO_OK or BIO_ERR_INVALID_ARGUMENT (bad index).
+    int set_mocap_pose(uint32_t mocap_index, const double pos[3], const double quat_wxyz[4]);
+    int set_body_wrench(uint32_t body_index, const double force[3], const double torque[3]);
+    int set_gravity(const double gravity[3]);
+
 private:
     void apply_activation(int64_t now_ns);
+    void apply_fusimotor();
+    void apply_extrinsic();        // stage mocap/xfrc/gravity into mjData
+    void extract_afferents(state::StateSnapshot& out);
     void write_ctrl_to_data();
+    // Extra bytes appended to the integration-state blob for mocap/xfrc (format 2).
+    size_t scene_state_bytes() const;
 
     Model& model_;
     transport::SpscActivationRing& ring_;
+    transport::SpscActivationRing& fusimotor_ring_;
     SimConfig cfg_;
     SubstepScheduler stepper_; // derives substeps/frame from interval & timestep
     mjData* d_ = nullptr;
@@ -97,6 +117,21 @@ private:
 
     // Scratch record drained from the ring (avoids per-frame allocation).
     transport::ActivationRecord scratch_;
+
+    // --- Extrinsic-force / scene staging (Feature A). Written by the setters,
+    // read by apply_extrinsic(); both run under the runtime's sim_mutex_. ------
+    std::vector<double> staged_mocap_pos_;   // nmocap * 3 (world)
+    std::vector<double> staged_mocap_quat_;  // nmocap * 4 (w,x,y,z, normalized)
+    std::vector<uint8_t> mocap_set_;         // per-mocap: has the caller placed it?
+    std::vector<double> staged_xfrc_;        // nbody * 6 (force[3], torque[3], world)
+    bool any_xfrc_ = false;                  // any wrench ever set -> apply each frame
+    double staged_gravity_[3] = {0.0, 0.0, 0.0};
+    bool gravity_set_ = false;
+
+    // --- Fusimotor / afferent (Feature B) ------------------------------------
+    transport::ActivationRecord fusi_scratch_; // drained from the fusimotor ring
+    std::vector<double> fusimotor_;   // per-spindle gamma (EXPLICIT), default 1.0
+    std::vector<double> emg_scratch_; // per-spindle alpha/EMG drive (FROM_ALPHA)
 
     state::Counters counters_;
     uint64_t frame_index_ = 0;

@@ -49,6 +49,15 @@ public:
     int save_state(BioSerializedState& state);
     int restore_state(const BioSerializedState& state);
 
+    // Extrinsic forces / scene / gravity (ABI minor 3). Control-plane: each takes
+    // sim_mutex_ briefly and stages the change for the next step boundary.
+    int set_mocap_pose(uint32_t mocap_index, const double pos[3], const double quat_wxyz[4]);
+    int set_body_wrench(uint32_t body_index, const double force[3], const double torque[3]);
+    int set_gravity(const double gravity[3]);
+    // Fusimotor (efferent) input for the afferent block (ABI minor 3). Lock-free,
+    // mirrors submit_activation. count must equal the model's spindle-muscle count.
+    int submit_fusimotor(const float* gamma, uint32_t count);
+
 private:
     Runtime() = default;
     void sim_loop();
@@ -56,6 +65,7 @@ private:
 
     std::unique_ptr<sim::Model> model_;
     std::unique_ptr<transport::SpscActivationRing> ring_;
+    std::unique_ptr<transport::SpscActivationRing> fusimotor_ring_;
     std::unique_ptr<sim::Simulator> sim_;
     transport::Mailbox<state::StateSnapshot> mailbox_;
 
@@ -65,6 +75,8 @@ private:
     // advanced by period_ns_ per frame so it never reads the OS wall clock.
     int64_t lockstep_clock_ns_ = 0;
     uint32_t channel_count_ = 0;
+    uint32_t spindle_count_ = 0; // fusimotor channel count (== spindle muscles)
+    uint64_t fusimotor_seq_ = 0; // monotonic tag for fusimotor ring pushes
 
     std::thread sim_thread_;
     std::atomic<bool> running_{false};

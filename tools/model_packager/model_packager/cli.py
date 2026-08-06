@@ -44,6 +44,9 @@ def build_parser() -> argparse.ArgumentParser:
     beh.add_argument("--probe", help="path to model_probe.exe (default: newest build/*/bin)")
     beh.add_argument("--dry-run", action="store_true",
                      help="resolve and print the dependency graph without writing files")
+    beh.add_argument("--no-scene", action="store_true",
+                     help="skip the alias's configured scene block (floor / mocap "
+                          "primitives / dynamic props for extrinsic forces)")
     beh.add_argument("--verbose", action="store_true")
     return p
 
@@ -75,16 +78,18 @@ def main(argv=None) -> int:
                   file=sys.stderr)
             return 0
 
-        # Output profiles are declared per alias in the config (Part I).
+        # Output profiles and the scene block are declared per alias in the config
+        # (Part I / extrinsic forces). --no-scene suppresses the latter.
         cfg_path = Path(args.config) if args.config else None
         output_profiles = config.profiles_for(args.model, cfg_path)
+        scene = {} if args.no_scene else config.scene_for(args.model, cfg_path)
 
         result = packager.package(
             entry, args.output, source_root=source_root, probe=args.probe,
             model_id=model_id, display_name=display_name, steps=args.steps,
             emit_mjb=args.emit_mjb, strict_names=args.strict_names,
             reproducible=not args.timestamp, force=args.force, verbose=args.verbose,
-            output_profiles=output_profiles)
+            output_profiles=output_profiles, scene=scene)
 
         for w in result.warnings:
             print(f"warning: {w}", file=sys.stderr)

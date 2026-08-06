@@ -61,7 +61,8 @@ enum HeaderSlot {
     H_STATUS,
     H_WRITTEN_SITE_COUNT,
     H_SIM_TIME_S_BITS,   // Double.doubleToRawLongBits(sim_time_s)
-    H_COUNT              // = 15; Kotlin allocates >= this
+    H_AFFERENT_COUNT,    // number of afferent_ia values written (ABI minor 3)
+    H_COUNT              // = 16; Kotlin allocates >= this
 };
 
 // Per-runtime wrapper: owns the BioHandle plus everything resolved once at load.
@@ -84,6 +85,7 @@ struct AndroidRuntime {
     std::vector<float> exc_scratch;
     std::vector<uint8_t> val_scratch;
     std::vector<double> site_scratch;
+    std::vector<float> fusi_scratch; // fusimotor gamma (own buffer, no aliasing)
 };
 
 // --- exception helper -------------------------------------------------------
@@ -174,7 +176,7 @@ Java_com_biomech_runtime_NativeBridge_statusString(JNIEnv* env, jobject, jint st
 JNIEXPORT jlong JNICALL
 Java_com_biomech_runtime_NativeBridge_create(
         JNIEnv* env, jobject, jstring xmlPath, jstring packageManifestJson,
-        jdouble intervalS, jboolean startRunning, jboolean emitQacc) {
+        jdouble intervalS, jboolean startRunning, jboolean emitQacc, jint fusimotorMode) {
     const std::string xml = jstr(env, xmlPath);
 
     BioConfig cfg;
@@ -189,6 +191,7 @@ Java_com_biomech_runtime_NativeBridge_create(
     cfg.missing_input_policy = BIO_MISSING_HOLD_THEN_DECAY;
     cfg.start_running = startRunning ? 1u : 0u;
     cfg.emit_qacc = emitQacc ? 1u : 0u;
+    cfg.fusimotor_mode = static_cast<uint32_t>(fusimotorMode); // BioFusimotorMode; 0 = OFF
 
     int status = BIO_OK;
     BioHandle* h = bio_create(&cfg, &status);
@@ -294,7 +297,7 @@ Java_com_biomech_runtime_NativeBridge_pollInto(
         jlongArray header, jdoubleArray qpos, jdoubleArray qvel, jfloatArray ctrl,
         jdoubleArray act, jdoubleArray actuatorForce, jdoubleArray qfrcActuator,
         jdoubleArray tenLength, jdoubleArray tenVelocity, jdoubleArray sitePose,
-        jdoubleArray siteVel, jdoubleArray contactForce) {
+        jdoubleArray siteVel, jdoubleArray contactForce, jdoubleArray afferentIa) {
     AndroidRuntime* rt = asRt(handle);
     if (!rt || !header) return BIO_ERR_INVALID_ARGUMENT;
 
@@ -330,6 +333,10 @@ Java_com_biomech_runtime_NativeBridge_pollInto(
     setDoubles(env, qfrcActuator, sf.qfrc_actuator, sf.qfrc_actuator_count);
     setDoubles(env, tenLength, sf.ten_length, sf.ten_length_count);
     setDoubles(env, tenVelocity, sf.ten_velocity, sf.ten_velocity_count);
+    // Afferent Ia rates (ABI minor 3): one per spindle muscle, NaN if the
+    // fusimotor mode is off. Small dense array, always copied.
+    setDoubles(env, afferentIa, sf.afferent_ia, sf.afferent_ia_count);
+    hbuf[H_AFFERENT_COUNT] = static_cast<jlong>(sf.afferent_ia_count);
 
     // Site blocks: filtered to the requested output profile (avoids the full copy).
     const ResolvedProfile& p = resolveProfile(rt, jstr(env, profile));
@@ -364,6 +371,58 @@ Java_com_biomech_runtime_NativeBridge_stepFrame(JNIEnv*, jobject, jlong handle, 
     AndroidRuntime* rt = asRt(handle);
     if (!rt) return BIO_ERR_INVALID_ARGUMENT;
     return bio_step_frame(rt->h, static_cast<uint32_t>(frames));
+}
+
+// -------- extrinsic forces / scene / gravity (ABI minor 3) -----------------
+JNIEXPORT jint JNICALL
+Java_com_biomech_runtime_NativeBridge_setMocapPose(
+        JNIEnv* env, jobject, jlong handle, jint mocapIndex,
+        jdoubleArray pos, jdoubleArray quatWxyz) {
+    AndroidRuntime* rt = asRt(handle);
+    if (!rt || !pos || !quatWxyz) return BIO_ERR_INVALID_ARGUMENT;
+    if (env->GetArrayLength(pos) < 3 || env->GetArrayLength(quatWxyz) < 4)
+        return BIO_ERR_INVALID_ARGUMENT;
+    double p[3], q[4];
+    env->GetDoubleArrayRegion(pos, 0, 3, p);
+    env->GetDoubleArrayRegion(quatWxyz, 0, 4, q);
+    return bio_set_mocap_pose(rt->h, static_cast<uint32_t>(mocapIndex), p, q);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_biomech_runtime_NativeBridge_setBodyWrench(
+        JNIEnv* env, jobject, jlong handle, jint bodyIndex,
+        jdoubleArray force, jdoubleArray torque) {
+    AndroidRuntime* rt = asRt(handle);
+    if (!rt || !force || !torque) return BIO_ERR_INVALID_ARGUMENT;
+    if (env->GetArrayLength(force) < 3 || env->GetArrayLength(torque) < 3)
+        return BIO_ERR_INVALID_ARGUMENT;
+    double f[3], t[3];
+    env->GetDoubleArrayRegion(force, 0, 3, f);
+    env->GetDoubleArrayRegion(torque, 0, 3, t);
+    return bio_set_body_wrench(rt->h, static_cast<uint32_t>(bodyIndex), f, t);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_biomech_runtime_NativeBridge_setGravity(
+        JNIEnv* env, jobject, jlong handle, jdoubleArray gravity) {
+    AndroidRuntime* rt = asRt(handle);
+    if (!rt || !gravity) return BIO_ERR_INVALID_ARGUMENT;
+    if (env->GetArrayLength(gravity) < 3) return BIO_ERR_INVALID_ARGUMENT;
+    double g[3];
+    env->GetDoubleArrayRegion(gravity, 0, 3, g);
+    return bio_set_gravity(rt->h, g);
+}
+
+// -------- fusimotor (efferent) input for the afferent block -----------------
+JNIEXPORT jint JNICALL
+Java_com_biomech_runtime_NativeBridge_submitFusimotor(
+        JNIEnv* env, jobject, jlong handle, jfloatArray gamma) {
+    AndroidRuntime* rt = asRt(handle);
+    if (!rt || !gamma) return BIO_ERR_INVALID_ARGUMENT;
+    const jsize n = env->GetArrayLength(gamma);
+    rt->fusi_scratch.resize(n);
+    env->GetFloatArrayRegion(gamma, 0, n, rt->fusi_scratch.data());
+    return bio_submit_fusimotor(rt->h, rt->fusi_scratch.data(), static_cast<uint32_t>(n));
 }
 
 JNIEXPORT jint JNICALL

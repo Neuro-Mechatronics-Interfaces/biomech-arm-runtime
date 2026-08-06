@@ -68,6 +68,7 @@ class BiomechRuntime : AutoCloseable {
         activationIntervalSeconds: Double = 0.010,
         startRunning: Boolean = true,
         emitQacc: Boolean = false,
+        fusimotorMode: Int = FUSIMOTOR_OFF,
     ): ModelInfo = lock.write {
         check(!closed) { "BiomechRuntime is closed" }
         check(handle == 0L) { "already loaded; create a new BiomechRuntime per model" }
@@ -80,6 +81,7 @@ class BiomechRuntime : AutoCloseable {
 
         val h = NativeBridge.create(
             xml.absolutePath, pkgManifest, activationIntervalSeconds, startRunning, emitQacc,
+            fusimotorMode,
         )
         if (h == 0L) throw BiomechException(BiomechException.Codes.MODEL_LOAD, "bio_create returned null")
         handle = h
@@ -152,6 +154,55 @@ class BiomechRuntime : AutoCloseable {
         NativeBridge.stepFrame(handle, frames)
     }
 
+    // -------------------------------------------------------------------------
+    // Extrinsic forces / scene / gravity (ABI minor 3). Control-plane; staged
+    // for the next step boundary (do not call from the poll/submit hot path).
+    // -------------------------------------------------------------------------
+    /**
+     * Place a kinematically-anchored scene primitive (mocap body) in the world
+     * frame. [mocapIndex] is the 0-based index from the manifest `scene.mocap`
+     * list. [pos] is length 3; [quatWxyz] is (w,x,y,z), length 4 (normalized
+     * natively). Persists until changed.
+     */
+    fun setMocapPose(mocapIndex: Int, pos: DoubleArray, quatWxyz: DoubleArray) = lock.write {
+        if (closed || handle == 0L) throw closedException()
+        require(pos.size >= 3 && quatWxyz.size >= 4) { "pos[3], quatWxyz[4] required" }
+        val st = NativeBridge.setMocapPose(handle, mocapIndex, pos, quatWxyz)
+        if (st != 0) throw BiomechException(st, "bio_set_mocap_pose")
+    }
+
+    /**
+     * Apply a persistent external wrench to a body in the world frame. [bodyIndex]
+     * is a MuJoCo body id from the manifest `bodies` list. All-zero clears it.
+     * [force] and [torque] are each length 3.
+     */
+    fun setBodyWrench(bodyIndex: Int, force: DoubleArray, torque: DoubleArray) = lock.write {
+        if (closed || handle == 0L) throw closedException()
+        require(force.size >= 3 && torque.size >= 3) { "force[3], torque[3] required" }
+        val st = NativeBridge.setBodyWrench(handle, bodyIndex, force, torque)
+        if (st != 0) throw BiomechException(st, "bio_set_body_wrench")
+    }
+
+    /** Override the global gravity vector (m/s^2, length 3). */
+    fun setGravity(gravity: DoubleArray) = lock.write {
+        if (closed || handle == 0L) throw closedException()
+        require(gravity.size >= 3) { "gravity[3] required" }
+        val st = NativeBridge.setGravity(handle, gravity)
+        if (st != 0) throw BiomechException(st, "bio_set_gravity")
+    }
+
+    /**
+     * Submit per-spindle fusimotor (gamma) drive, one value per spindle muscle
+     * (`modelInfo.nspindle`, in manifest order), each normally in [0,1]. Required
+     * for `BIO_FUSIMOTOR_EXPLICIT`. Non-blocking; a dropped frame is normal.
+     * Returns the raw status (0 == BIO_OK).
+     */
+    fun submitFusimotor(gamma: FloatArray): Int = lock.read {
+        if (closed || handle == 0L) return BiomechException.Codes.INVALID_ARGUMENT
+        if (gamma.size != modelInfo.nspindle) return BiomechException.Codes.CHANNEL_MISMATCH
+        NativeBridge.submitFusimotor(handle, gamma)
+    }
+
     /**
      * Poll implementation. The caller must hold either the read or the write lock;
      * a fresh snapshot is allocated per call for value-semantics safety. Site arrays
@@ -165,13 +216,15 @@ class BiomechRuntime : AutoCloseable {
         val tenLength = DoubleArray(info.ntendon); val tenVelocity = DoubleArray(info.ntendon)
         val siteVel = DoubleArray(siteScratch.size / 7 * 6)
         val contact = DoubleArray(siteScratch.size / 7 * 3)
+        val afferentIa = DoubleArray(info.nspindle)
         val status = NativeBridge.pollInto(
             handle, profile, header, qpos, qvel, ctrl, act, actuatorForce, qfrcActuator,
-            tenLength, tenVelocity, siteScratch, siteVel, contact,
+            tenLength, tenVelocity, siteScratch, siteVel, contact, afferentIa,
         )
         if (status == BiomechException.Codes.NO_STATE) return null
         if (status != 0) throw BiomechException(status, "bio_poll_state")
         val nSites = header[H_WRITTEN_SITE_COUNT].toInt()
+        val nAfferent = header[H_AFFERENT_COUNT].toInt()
         return BiomechState(
             flags = header[H_FLAGS].toInt(),
             appliedSequence = header[H_APPLIED_SEQUENCE],
@@ -193,6 +246,7 @@ class BiomechRuntime : AutoCloseable {
             sitePose = siteScratch.copyOf(nSites * 7),
             siteVel = siteVel.copyOf(nSites * 6),
             contactForce = contact.copyOf(nSites * 3),
+            afferentIa = afferentIa.copyOf(nAfferent),
         )
     }
 
@@ -258,6 +312,13 @@ class BiomechRuntime : AutoCloseable {
         /** Human-readable native build string (mujoco version, compiler). */
         fun nativeBuildString(): String = NativeBridge.buildString()
 
+        // BioFusimotorMode values for [load]'s fusimotorMode (ABI minor 3). OFF
+        // leaves afferentIa as NaN; the others enable the group-Ia estimate.
+        const val FUSIMOTOR_OFF = 0
+        const val FUSIMOTOR_STATIC_BIAS = 1
+        const val FUSIMOTOR_FROM_ALPHA = 2
+        const val FUSIMOTOR_EXPLICIT = 3
+
         // Header slot indices -- must match HeaderSlot in biomech_jni.cpp.
         private const val H_FLAGS = 0
         private const val H_APPLIED_SEQUENCE = 1
@@ -274,6 +335,7 @@ class BiomechRuntime : AutoCloseable {
         private const val H_STATUS = 12
         private const val H_WRITTEN_SITE_COUNT = 13
         private const val H_SIM_TIME_S_BITS = 14
-        private const val HEADER_SLOTS = 15
+        private const val H_AFFERENT_COUNT = 15
+        private const val HEADER_SLOTS = 16
     }
 }

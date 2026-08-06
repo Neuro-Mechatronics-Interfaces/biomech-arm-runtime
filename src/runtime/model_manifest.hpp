@@ -27,6 +27,11 @@ struct ModelManifestOptions {
     double frame_interval_s = 0.010;
     uint32_t substeps_per_frame = 0; // legacy override; 0 => derive from interval
     bool emit_qacc = false;
+    // Active muscle-spindle afferent fusimotor mode (BioFusimotorMode). -1 means
+    // "unset" (the packager/model_probe path, which has no runtime mode): the
+    // manifest then publishes fusimotor_mode as null. The runtime passes the real
+    // configured mode so consumers know whether afferent_ia is live.
+    int fusimotor_mode = -1;
 };
 
 // Serialize the model manifest (schema_version 2) as UTF-8 JSON. Includes counts,

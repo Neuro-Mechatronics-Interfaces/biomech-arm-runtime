@@ -24,6 +24,39 @@ anything you need to retain.
 | `site_vel` | `6 · nsite` | m/s and rad/s | world | Per site: `vx,vy,vz, wx,wy,wz` (linear first, then angular). |
 | `contact_force` | `3 · nsite` | N | world | Per site: net contact force `fx,fy,fz` on the site's body. First-pass summary (see below). |
 | `sensordata` | `nsensordata` | sensor-dependent | sensor | Raw `mjData.sensordata` passthrough; interpret via the model's sensor definitions. |
+| `afferent_ia` | `nspindle` | imp/s | muscle | Group-Ia (muscle-spindle) firing rate, one per spindle muscle. `NaN` where the fusimotor mode is off. Appended in ABI minor 3 (size-gated on `struct_size`). See below. |
+
+## Muscle-spindle afferents (ABI minor 3)
+
+`afferent_ia` is the estimated group-Ia firing rate per **muscle** actuator,
+computed post-step from `mjData.actuator_length`/`actuator_velocity` (the
+fibre-ish drive, not tendon length) via the Prochazka & Gorassini (1998) model
+(`src/afferent/spindle.*`). The spindle-muscle set, per-muscle parameters, and the
+active fusimotor mode are published once in the manifest `afferent` section. The
+block is **gated** on `BioConfig.fusimotor_mode` (`BioFusimotorMode`):
+
+- `BIO_FUSIMOTOR_OFF` (default) — every `afferent_ia` entry is `NaN`.
+- `BIO_FUSIMOTOR_STATIC_BIAS` — fixed static fusimotor bias only.
+- `BIO_FUSIMOTOR_FROM_ALPHA` — adds an EMG-linked dynamic term from each muscle's
+  applied excitation (no new input stream).
+- `BIO_FUSIMOTOR_EXPLICIT` — per-spindle gamma supplied via `bio_submit_fusimotor`
+  (a second lock-free ring; `count` == manifest spindle count, freshest-wins).
+
+**Calibration:** the default coefficients are the paper's *hamstring* fit (length
+in mm, velocity in mm/s; `l_ref` = resting fascicle length so the length term is
+zero at rest). They do **not** transfer unchanged to arm muscles — recalibrate per
+muscle or renormalize to `L/L0`.
+
+## Extrinsic forces / resting surfaces (ABI minor 3)
+
+`bio_set_mocap_pose`, `bio_set_body_wrench`, and `bio_set_gravity` are low-rate
+control-plane calls (staged under the sim mutex, applied before the next
+`mj_step`; not the activation ring). Scene primitives are a fixed pool declared at
+package time (`mjModel` is immutable) and listed in the manifest `scene` section:
+`scene.mocap` (kinematic anchors addressed by 0-based mocap index) and
+`scene.dynamic_bodies` (free-joint props). `xfrc_applied` is never auto-cleared, so
+a held load persists until changed (all-zero clears it). Save/restore blobs are
+`format_version` 2 and now include `mocap_pos/quat` + `xfrc_applied`.
 
 ## Index mappings
 
