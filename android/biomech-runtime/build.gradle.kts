@@ -156,6 +156,95 @@ tasks.matching { it.name.startsWith("externalNativeBuild") || it.name.startsWith
     .configureEach { dependsOn(preflightNativeToolchain) }
 
 // ---------------------------------------------------------------------------
+// 16 KB page-alignment guard (Google Play / Android 15+ 16 KB-page devices).
+// Every packaged arm64-v8a .so must have its LOAD segments aligned to 0x4000.
+// NDK r27 links 4 KB (0x1000) by default; the -Wl,-z,max-page-size=16384 flag in
+// src/main/cpp/CMakeLists.txt bumps it to 16 KB. This task re-checks the built
+// artifacts with llvm-readelf so a toolchain/flag regression fails the build
+// instead of silently shipping a Play-non-compliant AAR. Runs after the release
+// AAR is assembled. Set -Pbiomech.skipAlignCheck to bypass (e.g. offline NDK).
+// ---------------------------------------------------------------------------
+val verifySoAlignment by tasks.registering {
+    group = "verification"
+    description = "Assert every packaged arm64-v8a .so has 16 KB (0x4000) LOAD alignment."
+    doLast {
+        if (providers.gradleProperty("biomech.skipAlignCheck").isPresent) {
+            logger.lifecycle("verifySoAlignment: skipped (biomech.skipAlignCheck set).")
+            return@doLast
+        }
+        // Locate llvm-readelf in the pinned NDK.
+        val ndkRoot = android.sdkDirectory.resolve("ndk/$biomechNdk")
+        val hostTag = when {
+            org.gradle.internal.os.OperatingSystem.current().isWindows -> "windows-x86_64"
+            org.gradle.internal.os.OperatingSystem.current().isMacOsX -> "darwin-x86_64"
+            else -> "linux-x86_64"
+        }
+        val exe = if (org.gradle.internal.os.OperatingSystem.current().isWindows) ".exe" else ""
+        val readelf = ndkRoot.resolve("toolchains/llvm/prebuilt/$hostTag/bin/llvm-readelf$exe")
+        if (!readelf.isFile) {
+            throw GradleException(
+                "verifySoAlignment: llvm-readelf not found at $readelf. " +
+                    "Install NDK $biomechNdk or pass -Pbiomech.skipAlignCheck to bypass.",
+            )
+        }
+        // Inspect ONLY the release-packaged arm64-v8a .so -- the exact set that
+        // lands in the AAR. Scoping to the stripped (fallback: merged) RELEASE
+        // native-libs dir avoids false failures from stale debug/.cxx copies left
+        // in build/ by earlier builds, which are still 4 KB-aligned.
+        val buildRoot = layout.buildDirectory.get().asFile
+        val strippedRel = buildRoot.resolve("intermediates/stripped_native_libs/release")
+        val mergedRel = buildRoot.resolve("intermediates/merged_native_libs/release")
+        val nativeLibsRoot = when {
+            strippedRel.isDirectory -> strippedRel
+            mergedRel.isDirectory -> mergedRel
+            else -> null
+        } ?: throw GradleException(
+            "verifySoAlignment: no release native-libs dir under $buildRoot. " +
+                "Run after :biomech-runtime:assembleRelease / bundleReleaseAar.",
+        )
+        val soFiles = nativeLibsRoot
+            .walkTopDown()
+            .filter { it.isFile && it.name.endsWith(".so") && it.parentFile.name == "arm64-v8a" }
+            .toList()
+        if (soFiles.isEmpty()) {
+            throw GradleException(
+                "verifySoAlignment: no arm64-v8a *.so found under $nativeLibsRoot.",
+            )
+        }
+        // Ignore libc++_shared.so: shipped by the NDK (already 16 KB-aligned) and
+        // not produced by our link step.
+        val ours = soFiles.filter { it.name != "libc++_shared.so" }.distinctBy { it.name }
+        val bad = mutableListOf<String>()
+        for (so in ours) {
+            val out = providers.exec {
+                commandLine(readelf.absolutePath, "-l", so.absolutePath)
+            }.standardOutput.asText.get()
+            // Each LOAD line ends with its alignment, e.g. "... R E 0x4000".
+            val loadAligns = out.lineSequence()
+                .filter { it.trimStart().startsWith("LOAD") }
+                .mapNotNull { line -> line.trim().split(Regex("\\s+")).lastOrNull() }
+                .toList()
+            val misaligned = loadAligns.filter { it != "0x4000" }
+            if (loadAligns.isEmpty() || misaligned.isNotEmpty()) {
+                bad += "${so.name}: LOAD aligns=${loadAligns} (expected all 0x4000)"
+            } else {
+                logger.lifecycle("verifySoAlignment: ${so.name} OK (${loadAligns.size} LOAD @ 0x4000)")
+            }
+        }
+        if (bad.isNotEmpty()) {
+            throw GradleException(
+                "verifySoAlignment FAILED -- not 16 KB-aligned:\n  " + bad.joinToString("\n  "),
+            )
+        }
+        logger.lifecycle("verifySoAlignment: all ${ours.size} runtime .so are 16 KB-aligned.")
+    }
+}
+
+// Run the guard whenever the release AAR is assembled.
+tasks.matching { it.name == "assembleRelease" || it.name == "bundleReleaseAar" }
+    .configureEach { finalizedBy(verifySoAlignment) }
+
+// ---------------------------------------------------------------------------
 // Local Maven publication: local.biomech:biomech-runtime:<version>
 // ->  ./gradlew :biomech-runtime:publishToMavenLocal
 // ---------------------------------------------------------------------------

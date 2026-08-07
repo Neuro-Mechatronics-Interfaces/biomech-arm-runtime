@@ -24,6 +24,22 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+# -----------------------------------------------------------------------------
+# 16 KB ELF segment alignment (Google Play / Android 15+ 16 KB-page devices).
+# NDK r27 (pinned here) still links arm64-v8a with 4 KB (p_align 0x1000) LOAD
+# segments by default; only NDK r28+ makes 16 KB the default. Google Play now
+# requires 16 KB alignment, and devices with 16 KB pages fail to load a 4 KB-
+# aligned .so. Force p_align = 0x4000 on EVERY shared object this build links.
+#
+# Set globally BEFORE FetchContent(mujoco) so libmujoco.so inherits it at target
+# creation; also applied explicitly to each target below in case MuJoCo's
+# MujocoLinkOptions.cmake resets per-target link flags. This is a link-only
+# change: no source, ABI, or runtime behavior is affected. libc++_shared.so is
+# taken from the NDK (ANDROID_STL=c++_shared) and NDK r26+ already ships it
+# 16 KB-aligned, so it needs no repackaging here.
+set(CMAKE_SHARED_LINKER_FLAGS
+    "${CMAKE_SHARED_LINKER_FLAGS} -Wl,-z,max-page-size=16384")
+
 if(NOT DEFINED BIOMECH_REPO_ROOT)
     message(FATAL_ERROR "BIOMECH_REPO_ROOT not set (pass -DBIOMECH_REPO_ROOT=... from Gradle).")
 endif()
@@ -72,6 +88,12 @@ FetchContent_MakeAvailable(mujoco)
 # MuJoCo exposes either `mujoco` or the alias `mujoco::mujoco`; normalize.
 if(NOT TARGET mujoco::mujoco AND TARGET mujoco)
     add_library(mujoco::mujoco ALIAS mujoco)
+endif()
+
+# Belt-and-suspenders: force 16 KB alignment on libmujoco.so directly, in case
+# MuJoCo's MujocoLinkOptions.cmake overwrote the inherited CMAKE_SHARED_LINKER_FLAGS.
+if(TARGET mujoco)
+    target_link_options(mujoco PRIVATE "-Wl,-z,max-page-size=16384")
 endif()
 
 # Disable interprocedural optimization (LTO) for the shared libraries. MuJoCo's
@@ -123,6 +145,11 @@ target_compile_definitions(biomech_android PRIVATE BIOMECH_BUILD_DLL)
 
 find_library(ANDROID_LOG_LIB log)
 target_link_libraries(biomech_android PRIVATE mujoco::mujoco ${ANDROID_LOG_LIB})
+
+# Force 16 KB alignment on libbiomech_android.so directly (see the global
+# CMAKE_SHARED_LINKER_FLAGS note above). target_link_options APPENDS, so this
+# coexists with the LINK_FLAGS_RELEASE strip flags set below.
+target_link_options(biomech_android PRIVATE "-Wl,-z,max-page-size=16384")
 
 # Strip release .so of unneeded symbols to keep the AAR small (JNI_OnLoad and the
 # RegisterNatives entry points are kept because they are referenced by the JVM).
