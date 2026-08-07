@@ -68,6 +68,24 @@ internal object NativeBridge {
     external fun setGravity(handle: Long, gravity: DoubleArray): Int
     // Fusimotor (efferent) input for the afferent block (ABI minor 3).
     external fun submitFusimotor(handle: Long, gamma: FloatArray): Int
+
+    // Inverse activation (ABI minor 4). Fill outActivation (length nu) and return
+    // the raw BioStatus (0 == OK, -12 == INFEASIBLE with best-effort result).
+    external fun inverseActivation(
+        handle: Long,
+        qpos: DoubleArray,
+        qvel: DoubleArray?,
+        qacc: DoubleArray?,
+        outActivation: DoubleArray,
+    ): Int
+
+    external fun inverseActivationForJoints(
+        handle: Long,
+        jointIndex: IntArray,
+        value: DoubleArray,
+        normalized: Boolean,
+        outActivation: DoubleArray,
+    ): Int
     external fun reset(
         handle: Long,
         useKeyframe: Boolean,

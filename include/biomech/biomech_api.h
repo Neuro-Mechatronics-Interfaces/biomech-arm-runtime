@@ -46,7 +46,7 @@ extern "C" {
  * Versioning
  * -------------------------------------------------------------------------- */
 #define BIOMECH_ABI_VERSION_MAJOR 0
-#define BIOMECH_ABI_VERSION_MINOR 3
+#define BIOMECH_ABI_VERSION_MINOR 4
 #define BIOMECH_ABI_VERSION_PATCH 0
 
 /* Returns the ABI version the loaded library was built with, packed as
@@ -74,7 +74,8 @@ typedef enum BioStatus {
     BIO_ERR_SERIALIZE          = -8,  /* save/restore buffer or version problem */
     BIO_ERR_NUMERICAL          = -9,  /* mjWarning / NaN / diverged state       */
     BIO_ERR_NOT_RUNNING        = -10, /* handle stopped or never started        */
-    BIO_ERR_INTERNAL           = -11
+    BIO_ERR_INTERNAL           = -11,
+    BIO_ERR_INFEASIBLE         = -12  /* inverse solve: target unreachable (ABI 4)*/
 } BioStatus;
 
 /* Never NULL; static storage. */
@@ -421,6 +422,68 @@ BIOMECH_API int bio_set_gravity(BioHandle* h, const double gravity[3]);
  * count or BIO_ERR_CHANNEL_MISMATCH is returned. If the model has no spindle
  * muscles this returns BIO_ERR_CHANNEL_MISMATCH for any nonzero count. */
 BIOMECH_API int bio_submit_fusimotor(BioHandle* h, const float* gamma, uint32_t count);
+
+/* --------------------------------------------------------------------------
+ * Inverse activation: kinematic target -> muscle activation (ABI minor 4).
+ *
+ * The forward path (submit_activation -> physics -> poll_state) answers "given
+ * these activations, what motion results?" These entry points answer the inverse:
+ * "given this desired posture/trajectory, what activations produce it under this
+ * model?" -- inverse dynamics for the required generalized force, then a static-
+ * optimization solve of the muscle redundancy into per-actuator activations.
+ *
+ * DISCIPLINE (identical to bio_set_gravity et al.): these are low-rate CONTROL-
+ * PLANE operations, NOT per-frame real-time input. Each briefly takes the sim
+ * mutex and runs on a dedicated SCRATCH mjData -- the live integration state
+ * (qpos/qvel/act/time) and the lock-free activation/state triple buffer are never
+ * touched, so calling these does not perturb a running forward simulation. Do NOT
+ * call them from the poll/submit hot path.
+ *
+ * OUTPUT SHAPE: out_activation has length nu (== manifest channelCount), in
+ * manifest actuator order -- identical shape/order to what bio_submit_activation
+ * consumes, so the result can be used as a supervised target directly. Every
+ * entry is clamped to [0,1].
+ *
+ * OBJECTIVE: minimize sum_i a_i^2 (activation-squared, the OpenSim/CMC static-
+ * optimization objective) subject to the moment-balance equality and 0<=a_i<=1.
+ * Gravity, passive muscle force, Coriolis/centrifugal, and moment arms are all
+ * accounted for by mj_inverse + the muscle force-length-velocity gain, so a
+ * gravity-loaded hold returns nonzero antigravity activation even at a "0" level.
+ *
+ * FEASIBILITY: if the target cannot be reproduced within tolerance (the muscles
+ * saturate before balancing the required force), the call returns
+ * BIO_ERR_INFEASIBLE and STILL writes the best-effort clamped activation, so the
+ * caller can inspect it rather than being handed a silent saturation. BIO_OK means
+ * the residual is within tolerance. See docs/inverse_activation.md. */
+
+/* Low-level inverse solve. Places the model at (qpos, qvel, qacc) on a scratch
+ * mjData, runs inverse dynamics for the required generalized force, and resolves
+ * the muscle redundancy to per-actuator activations. qvel and/or qacc may be NULL
+ * for a quasi-static (hold) solve (treated as 0 -> a posture the model holds at
+ * rest). nq must equal the model nq, nv must equal the model nv, and nu must equal
+ * channelCount, or BIO_ERR_INVALID_ARGUMENT is returned. Returns BIO_OK,
+ * BIO_ERR_INFEASIBLE (result still written), or BIO_ERR_INVALID_ARGUMENT. */
+BIOMECH_API int bio_inverse_activation(BioHandle* h,
+                                       const double* qpos, uint32_t nq,
+                                       const double* qvel /*or NULL*/,
+                                       const double* qacc /*or NULL*/, uint32_t nv,
+                                       double* out_activation, uint32_t nu);
+
+/* Convenience joint-target hold. Starts from the rest pose (keyframe 0 if the
+ * model has keyframes, else qpos0), sets the listed joints to the given values,
+ * zeroes velocity/accel (a static hold), and solves. `joint_index[k]` is a MuJoCo
+ * joint id from the manifest "joints" list; each addressed joint must be a single-
+ * DOF hinge or slide (one qpos), else BIO_ERR_INVALID_ARGUMENT. If `normalized` is
+ * nonzero, each `value[k]` is in [0,1] and mapped across that joint's range
+ * (range[0] + value*(range[1]-range[0])); a joint without a finite range in the
+ * model is rejected in normalized mode. If `normalized` is 0, `value[k]` is the
+ * absolute joint coordinate (radians for hinge, metres for slide). out_activation
+ * has length nu. Returns BIO_OK, BIO_ERR_INFEASIBLE (result still written), or
+ * BIO_ERR_INVALID_ARGUMENT. */
+BIOMECH_API int bio_inverse_activation_for_joints(BioHandle* h,
+                                                  const uint32_t* joint_index, const double* value,
+                                                  uint32_t count, int normalized,
+                                                  double* out_activation, uint32_t nu);
 
 /* Stop the simulation thread (if any), free mjData/mjModel, and destroy the
  * handle. Safe to call with NULL. */

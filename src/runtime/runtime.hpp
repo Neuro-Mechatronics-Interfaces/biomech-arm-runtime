@@ -58,6 +58,16 @@ public:
     // mirrors submit_activation. count must equal the model's spindle-muscle count.
     int submit_fusimotor(const float* gamma, uint32_t count);
 
+    // Inverse activation (ABI minor 4). Control-plane: takes sim_mutex_ briefly and
+    // runs on the Simulator's scratch mjData, never touching the live integration
+    // state or the lock-free rings. Both return BIO_OK, BIO_ERR_INFEASIBLE (result
+    // still written), or BIO_ERR_INVALID_ARGUMENT.
+    int inverse_activation(const double* qpos, uint32_t nq, const double* qvel,
+                           const double* qacc, uint32_t nv, double* out_activation, uint32_t nu);
+    int inverse_activation_for_joints(const uint32_t* joint_index, const double* value,
+                                      uint32_t count, int normalized, double* out_activation,
+                                      uint32_t nu);
+
 private:
     Runtime() = default;
     void sim_loop();

@@ -343,4 +343,22 @@ int Runtime::submit_fusimotor(const float* gamma, uint32_t count) {
     return ok ? BIO_OK : BIO_ERR_STALE_FRAME;
 }
 
+int Runtime::inverse_activation(const double* qpos, uint32_t nq, const double* qvel,
+                                const double* qacc, uint32_t nv, double* out_activation,
+                                uint32_t nu) {
+    // Control-plane: exclude the sim thread while the scratch mjData is used. The
+    // solve never touches the live d_ / rings, so a running forward sim is
+    // undisturbed apart from this brief lock.
+    std::lock_guard<std::mutex> lk(sim_mutex_);
+    return sim_->inverse_activation(qpos, nq, qvel, qacc, nv, out_activation, nu);
+}
+
+int Runtime::inverse_activation_for_joints(const uint32_t* joint_index, const double* value,
+                                           uint32_t count, int normalized, double* out_activation,
+                                           uint32_t nu) {
+    std::lock_guard<std::mutex> lk(sim_mutex_);
+    return sim_->inverse_activation_for_joints(joint_index, value, count, normalized,
+                                               out_activation, nu);
+}
+
 } // namespace biomech::runtime

@@ -7,7 +7,10 @@
 #include <cstdint>
 #include <cstring>
 
+#include <vector>
+
 #include "afferent/afferent_extractor.hpp"
+#include "inverse/static_optimization.hpp"
 #include "state/state_extractor.hpp"
 
 namespace biomech::sim {
@@ -55,6 +58,7 @@ Simulator::Simulator(Model& model, transport::SpscActivationRing& ring,
 
 Simulator::~Simulator() {
     if (d_) mj_deleteData(d_);
+    if (inv_d_) mj_deleteData(inv_d_); // scratch for inverse activation (ABI minor 4)
 }
 
 void Simulator::reset(int keyframe_index, bool clear_counters) {
@@ -292,6 +296,143 @@ int Simulator::set_gravity(const double gravity[3]) {
     staged_gravity_[2] = gravity[2];
     gravity_set_ = true;
     return BIO_OK;
+}
+
+// --- Inverse activation (ABI minor 4) --------------------------------------
+// Everything below runs on inv_d_ (a scratch mjData distinct from the live d_),
+// called by the runtime under sim_mutex_, so it never perturbs the forward path.
+
+mjData* Simulator::inverse_scratch() {
+    if (!inv_d_) inv_d_ = mj_makeData(model_.handle());
+    return inv_d_;
+}
+
+int Simulator::solve_inverse_on_scratch(double* out_activation, uint32_t nu) {
+    mjModel* m = model_.handle();
+    mjData* s = inv_d_;
+    const int nv = m->nv;
+    const int NU = m->nu;
+
+    // Inverse dynamics: qfrc_inverse is the generalized force the actuators (and
+    // any applied/external force -- zero on the scratch) must supply to realize
+    // the scratch qacc at the scratch qpos/qvel. It already nets out gravity,
+    // passive, bias (Coriolis/centrifugal), so requiring the muscles to produce it
+    // yields the correct antigravity activation. It also populates the transmission
+    // moments and actuator length/velocity used below.
+    mj_inverse(m, s);
+
+    // Actuated relation: qfrc_actuator[dof] = sum_i moment_{i,dof} * force_i, with
+    // muscle force_i = gain_i(l,v) * a_i + bias_i(l) (MuJoCo's affine-in-activation
+    // model; gain from the force-length-velocity curve, bias the passive force).
+    // Fold gain into A and move bias to the RHS so the decision variable is a_i:
+    //   A[dof,i] = moment_{i,dof} * gain_i ,
+    //   b[dof]   = qfrc_inverse[dof] - sum_i moment_{i,dof} * bias_i .
+    // Then solve_static_optimization resolves the redundancy (min sum a_i^2).
+    std::vector<double> A(static_cast<size_t>(nv) * NU, 0.0);
+    std::vector<double> b(static_cast<size_t>(nv));
+    for (int j = 0; j < nv; ++j) b[j] = s->qfrc_inverse[j];
+
+    for (int i = 0; i < NU; ++i) {
+        const double len = s->actuator_length[i];
+        const double vel = s->actuator_velocity[i];
+        const double* gp = m->actuator_gainprm + static_cast<size_t>(i) * mjNGAIN;
+        const double* bp = m->actuator_biasprm + static_cast<size_t>(i) * mjNBIAS;
+        const double* lr = m->actuator_lengthrange + static_cast<size_t>(i) * 2;
+        const double acc0 = m->actuator_acc0[i];
+
+        double gain = 0.0;
+        switch (m->actuator_gaintype[i]) {
+            case mjGAIN_MUSCLE: gain = mju_muscleGain(len, vel, lr, acc0, gp); break;
+            case mjGAIN_AFFINE: gain = gp[0] + gp[1] * len + gp[2] * vel; break;
+            case mjGAIN_FIXED:
+            default: gain = gp[0]; break; // FIXED / USER fallback: constant gain
+        }
+        double bias = 0.0;
+        switch (m->actuator_biastype[i]) {
+            case mjBIAS_MUSCLE: bias = mju_muscleBias(len, lr, acc0, bp); break;
+            case mjBIAS_AFFINE: bias = bp[0] + bp[1] * len + bp[2] * vel; break;
+            case mjBIAS_NONE:
+            default: bias = 0.0; break;
+        }
+
+        // Sparse transmission moment row for actuator i.
+        const int nnz = s->moment_rownnz[i];
+        const int adr = s->moment_rowadr[i];
+        for (int k = 0; k < nnz; ++k) {
+            const int dof = s->moment_colind[adr + k];
+            const double mmt = s->actuator_moment[adr + k];
+            A[static_cast<size_t>(dof) * NU + i] = mmt * gain;
+            b[static_cast<size_t>(dof)] -= mmt * bias;
+        }
+    }
+
+    // Feasibility tolerance scaled to the target generalized-force magnitude: a
+    // fixed absolute tolerance would be too tight for large torques and too loose
+    // for tiny ones. 0.1% of ||b|| with a small absolute floor.
+    double bn = 0.0;
+    for (int j = 0; j < nv; ++j) bn += b[j] * b[j];
+    bn = std::sqrt(bn);
+
+    inverse::StaticOptOptions opt;
+    opt.feasibility_tol = std::max(1e-6, 1e-3 * bn);
+    const inverse::StaticOptResult r =
+        inverse::solve_static_optimization(A.data(), nv, NU, b.data(), nullptr, out_activation, opt);
+    (void)nu; // nu == NU, validated by the caller
+    return r.feasible ? BIO_OK : BIO_ERR_INFEASIBLE;
+}
+
+int Simulator::inverse_activation(const double* qpos, uint32_t nq, const double* qvel,
+                                  const double* qacc, uint32_t nv, double* out_activation,
+                                  uint32_t nu) {
+    mjModel* m = model_.handle();
+    if (!qpos || !out_activation) return BIO_ERR_INVALID_ARGUMENT;
+    if (nq != static_cast<uint32_t>(m->nq) || nv != static_cast<uint32_t>(m->nv) ||
+        nu != static_cast<uint32_t>(m->nu))
+        return BIO_ERR_INVALID_ARGUMENT;
+    mjData* s = inverse_scratch();
+    if (!s) return BIO_ERR_INTERNAL;
+
+    mj_resetData(m, s); // clean baseline: act/warmstart/applied all zero
+    std::memcpy(s->qpos, qpos, sizeof(double) * nq);
+    if (qvel) std::memcpy(s->qvel, qvel, sizeof(double) * nv); // else 0 (quasi-static)
+    if (qacc) std::memcpy(s->qacc, qacc, sizeof(double) * nv); // else 0 (hold)
+    return solve_inverse_on_scratch(out_activation, nu);
+}
+
+int Simulator::inverse_activation_for_joints(const uint32_t* joint_index, const double* value,
+                                             uint32_t count, int normalized, double* out_activation,
+                                             uint32_t nu) {
+    mjModel* m = model_.handle();
+    if (!out_activation) return BIO_ERR_INVALID_ARGUMENT;
+    if (nu != static_cast<uint32_t>(m->nu)) return BIO_ERR_INVALID_ARGUMENT;
+    if (count > 0 && (!joint_index || !value)) return BIO_ERR_INVALID_ARGUMENT;
+    mjData* s = inverse_scratch();
+    if (!s) return BIO_ERR_INTERNAL;
+
+    mj_resetData(m, s);
+    // Rest pose: keyframe 0 if the model ships one, else qpos0. qvel/qacc stay 0
+    // (a static hold), so the solve returns the activation that holds this posture.
+    if (m->nkey > 0) std::memcpy(s->qpos, m->key_qpos, sizeof(double) * m->nq);
+    else std::memcpy(s->qpos, m->qpos0, sizeof(double) * m->nq);
+
+    for (uint32_t k = 0; k < count; ++k) {
+        const uint32_t jid = joint_index[k];
+        if (jid >= static_cast<uint32_t>(m->njnt)) return BIO_ERR_INVALID_ARGUMENT;
+        const int jt = m->jnt_type[jid];
+        // Single-DOF joints only: their coordinate maps to one qpos slot, so a
+        // scalar (absolute or normalized) target is well-defined.
+        if (jt != mjJNT_HINGE && jt != mjJNT_SLIDE) return BIO_ERR_INVALID_ARGUMENT;
+        const int adr = m->jnt_qposadr[jid];
+        double v = value[k];
+        if (normalized) {
+            const double lo = m->jnt_range[2 * jid + 0];
+            const double hi = m->jnt_range[2 * jid + 1];
+            if (!m->jnt_limited[jid] || !(hi > lo)) return BIO_ERR_INVALID_ARGUMENT;
+            v = lo + v * (hi - lo);
+        }
+        s->qpos[adr] = v;
+    }
+    return solve_inverse_on_scratch(out_activation, nu);
 }
 
 bool Simulator::run_frame(int64_t now_ns, state::StateSnapshot& out) {

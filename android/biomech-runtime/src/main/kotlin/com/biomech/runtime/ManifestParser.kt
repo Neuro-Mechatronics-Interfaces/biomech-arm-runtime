@@ -29,6 +29,31 @@ internal object ManifestParser {
             }
         }
 
+        // Joints (ABI minor 4): name/type/addresses/range for building inverse-
+        // activation joint targets by name. Present since manifest schema_version 2.
+        val joints = mutableListOf<JointInfo>()
+        val jArr = rt.optJSONArray("joints")
+        if (jArr != null) {
+            for (i in 0 until jArr.length()) {
+                val jo = jArr.getJSONObject(i)
+                val rangeArr = jo.optJSONArray("range")
+                val range = DoubleArray(2)
+                if (rangeArr != null && rangeArr.length() >= 2) {
+                    range[0] = rangeArr.optDouble(0, 0.0)
+                    range[1] = rangeArr.optDouble(1, 0.0)
+                }
+                joints += JointInfo(
+                    index = jo.optInt("index", i),
+                    name = jo.optString("name", "joint_$i"),
+                    type = jo.optInt("type", -1),
+                    qposAdr = jo.optInt("qposadr", -1),
+                    dofAdr = jo.optInt("dofadr", -1),
+                    limited = jo.optBoolean("limited", false),
+                    range = range,
+                )
+            }
+        }
+
         // Identity/profiles come from the package manifest when available; the
         // runtime manifest uses a generic model_id ("biomech-model") and has no
         // package hash or output_profiles.
@@ -83,6 +108,7 @@ internal object ManifestParser {
             substepsPerFrame = rt.optInt("substeps_per_frame", 0),
             channels = channels,
             outputProfiles = profiles,
+            joints = joints,
         )
     }
 

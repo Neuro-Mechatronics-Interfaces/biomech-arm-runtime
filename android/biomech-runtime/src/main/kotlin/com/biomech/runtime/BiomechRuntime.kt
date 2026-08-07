@@ -203,6 +203,80 @@ class BiomechRuntime : AutoCloseable {
         NativeBridge.submitFusimotor(handle, gamma)
     }
 
+    // -------------------------------------------------------------------------
+    // Inverse activation (ABI minor 4): kinematic target -> muscle activation.
+    // Control-plane (exclusive lock); runs on a native scratch mjData and does not
+    // perturb the forward real-time sim beyond a brief lock. Do not call from the
+    // poll/submit hot path. The returned activation has length
+    // `modelInfo.channelCount`, in manifest actuator order, each in [0,1] -- the
+    // same shape [submitActivationFrame] consumes, so it is a supervised target
+    // MyoHID can regress EMG features against directly.
+    // -------------------------------------------------------------------------
+    /**
+     * Solve the per-actuator activation that reproduces the desired kinematics under
+     * this model: inverse dynamics for the required generalized force, then static
+     * optimization of the muscle redundancy (minimize Σ aᵢ²). Gravity, passive
+     * muscle force, moment arms and (when supplied) velocity/acceleration terms are
+     * all accounted for.
+     *
+     * @param qpos generalized positions, length `modelInfo.nq`.
+     * @param qvel optional generalized velocities, length `modelInfo.nv`; null ⇒
+     *        quasi-static (velocity 0).
+     * @param qacc optional generalized accelerations, length `modelInfo.nv`; null ⇒
+     *        hold (acceleration 0).
+     * @return per-actuator activation, length `modelInfo.channelCount`.
+     * @throws BiomechException `INFEASIBLE` if the target cannot be reproduced within
+     *         tolerance (muscles saturate — treat the posture/level as unrealizable,
+     *         not as a target), or `INVALID_ARGUMENT` on a dimension mismatch.
+     */
+    @JvmOverloads
+    fun inverseActivation(
+        qpos: DoubleArray,
+        qvel: DoubleArray? = null,
+        qacc: DoubleArray? = null,
+    ): FloatArray = lock.write {
+        if (closed || handle == 0L) throw closedException()
+        require(qpos.size == modelInfo.nq) { "qpos length ${qpos.size} != nq ${modelInfo.nq}" }
+        require(qvel == null || qvel.size == modelInfo.nv) { "qvel length != nv ${modelInfo.nv}" }
+        require(qacc == null || qacc.size == modelInfo.nv) { "qacc length != nv ${modelInfo.nv}" }
+        // The native side derives nv from the qvel/qacc array length; a quasi-static
+        // hold (both null) would leave nv unknown, so substitute an explicit zero
+        // vector of length nv (identical to the C "NULL => 0" semantics).
+        val qv = qvel ?: DoubleArray(modelInfo.nv)
+        val qa = qacc ?: DoubleArray(modelInfo.nv)
+        val out = DoubleArray(modelInfo.channelCount)
+        val st = NativeBridge.inverseActivation(handle, qpos, qv, qa, out)
+        if (st != 0) throw BiomechException(st, "bio_inverse_activation")
+        FloatArray(out.size) { out[it].toFloat() }
+    }
+
+    /**
+     * Convenience joint-target hold. Starts from the model's rest pose, sets the
+     * listed joints, zeroes velocity/acceleration, and solves (see [inverseActivation]).
+     * Address joints by manifest id — see [ModelInfo.joints] / [ModelInfo.jointIndex].
+     *
+     * @param jointIndex MuJoCo joint ids (manifest `joints` list). Each must be a
+     *        single-DOF hinge or slide.
+     * @param value target per joint. If [normalized], each is in [0,1] over the
+     *        joint's range; otherwise absolute (radians for hinge, metres for slide).
+     * @return per-actuator activation, length `modelInfo.channelCount`.
+     * @throws BiomechException `INFEASIBLE` / `INVALID_ARGUMENT` as [inverseActivation].
+     */
+    fun inverseActivationForJoints(
+        jointIndex: IntArray,
+        value: DoubleArray,
+        normalized: Boolean,
+    ): FloatArray = lock.write {
+        if (closed || handle == 0L) throw closedException()
+        require(jointIndex.size == value.size) {
+            "jointIndex (${jointIndex.size}) and value (${value.size}) length mismatch"
+        }
+        val out = DoubleArray(modelInfo.channelCount)
+        val st = NativeBridge.inverseActivationForJoints(handle, jointIndex, value, normalized, out)
+        if (st != 0) throw BiomechException(st, "bio_inverse_activation_for_joints")
+        FloatArray(out.size) { out[it].toFloat() }
+    }
+
     /**
      * Poll implementation. The caller must hold either the read or the write lock;
      * a fresh snapshot is allocated per call for value-semantics safety. Site arrays

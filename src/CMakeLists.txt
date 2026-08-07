@@ -6,6 +6,10 @@ add_library(biomech SHARED
     runtime/model_manifest.cpp
     simulation/model.cpp
     simulation/simulator.cpp
+    # Inverse activation (ABI minor 4): the pure static-optimization QP that the
+    # simulator calls after mj_inverse. MuJoCo-free itself, so it is also in
+    # biomech_portable and has a standalone MuJoCo-free unit test.
+    inverse/static_optimization.cpp
     state/state_extractor.cpp
     # Afferent (group-Ia spindle) model + its post-step mjData extractor. The pure-
     # math spindle.cpp is now compiled into the core lib (the runtime calls it via
@@ -43,6 +47,7 @@ biomech_copy_mujoco_runtime(biomech)
 # ---------------------------------------------------------------------------
 add_library(biomech_portable STATIC
     afferent/spindle.cpp
+    inverse/static_optimization.cpp
     replay/activation_recording.cpp
     render/interpolate.cpp
     runtime/output_profile.cpp)

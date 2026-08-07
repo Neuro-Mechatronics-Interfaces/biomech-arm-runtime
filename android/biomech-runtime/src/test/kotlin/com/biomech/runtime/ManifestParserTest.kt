@@ -19,6 +19,9 @@ class ManifestParserTest {
           "activation_channels": [
             {"index":0,"name":"TRIlong","minimum":0.001,"maximum":1,"is_muscle":true,"has_activation":true},
             {"index":1,"name":"TRIlat","minimum":0.001,"maximum":1,"is_muscle":true,"has_activation":true}
+          ],
+          "joints": [
+            {"index":0,"name":"r_elbow_flex","type":3,"qposadr":0,"dofadr":0,"limited":true,"range":[0,2.27]}
           ]
         }
     """.trimIndent()
@@ -63,5 +66,19 @@ class ManifestParserTest {
         val info = ManifestParser.build(runtimeManifest, null)
         assertEquals(1, info.channelIndex("TRIlat"))
         assertEquals(-1, info.channelIndex("nope"))
+    }
+
+    @Test
+    fun parsesJointsAndResolvesByName() {
+        val info = ManifestParser.build(runtimeManifest, null)
+        assertEquals(1, info.joints.size)
+        val j = info.joints[0]
+        assertEquals("r_elbow_flex", j.name)
+        assertEquals(JointInfo.TYPE_HINGE, j.type)
+        assertTrue(j.isSingleDof)
+        assertEquals(0, j.qposAdr)
+        assertEquals(2.27, j.range[1], 1e-9)
+        assertEquals(0, info.jointIndex("r_elbow_flex"))
+        assertEquals(-1, info.jointIndex("nope"))
     }
 }

@@ -87,8 +87,23 @@ public:
     int set_body_wrench(uint32_t body_index, const double force[3], const double torque[3]);
     int set_gravity(const double gravity[3]);
 
+    // Inverse activation (ABI minor 4). Runs on a dedicated scratch mjData
+    // (inv_d_, lazily allocated) so the live integration state is never touched.
+    // Called by the runtime under sim_mutex_. Returns BIO_OK, BIO_ERR_INFEASIBLE
+    // (out still written), or BIO_ERR_INVALID_ARGUMENT.
+    int inverse_activation(const double* qpos, uint32_t nq, const double* qvel,
+                           const double* qacc, uint32_t nv, double* out_activation, uint32_t nu);
+    int inverse_activation_for_joints(const uint32_t* joint_index, const double* value,
+                                      uint32_t count, int normalized, double* out_activation,
+                                      uint32_t nu);
+
 private:
     void apply_activation(int64_t now_ns);
+    // Core inverse solve on inv_d_: mj_inverse for the required generalized force,
+    // build the actuated moment/gain system, static-optimize the redundancy. The
+    // scratch qpos/qvel/qacc must already be set. Returns a BioStatus.
+    int solve_inverse_on_scratch(double* out_activation, uint32_t nu);
+    mjData* inverse_scratch(); // lazily mj_makeData(inv_d_)
     void apply_fusimotor();
     void apply_extrinsic();        // stage mocap/xfrc/gravity into mjData
     void extract_afferents(state::StateSnapshot& out);
@@ -102,6 +117,7 @@ private:
     SimConfig cfg_;
     SubstepScheduler stepper_; // derives substeps/frame from interval & timestep
     mjData* d_ = nullptr;
+    mjData* inv_d_ = nullptr;  // scratch for inverse activation (ABI minor 4), lazy
 
     // Current excitation applied to mjData.ctrl (double precision internally).
     std::vector<double> excitation_;

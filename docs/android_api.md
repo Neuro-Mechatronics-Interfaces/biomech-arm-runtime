@@ -25,6 +25,8 @@ rt.close()
 | `stepFrame(sequence, sourceTimeNs, activation): BiomechState` | Deterministic single-frame advance (only when loaded with `startRunning=false`). |
 | `stepFrames(frames): Int` | Advance N frames holding/decaying input. |
 | `reset(useKeyframe=false, keyframeIndex=0, start=true, clearCounters=true)` | Reset physics state (thread-safe). |
+| `inverseActivation(qpos, qvel?=null, qacc?=null): FloatArray` | ABI 4. Solve the per-actuator activation (length `channelCount`, `[0,1]`, manifest order) that reproduces the target kinematics — inverse dynamics + static optimization. Control-plane (exclusive lock). |
+| `inverseActivationForJoints(jointIndex, value, normalized): FloatArray` | ABI 4. Joint-target hold: start from rest, set the given manifest joints (absolute or normalized), zero vel/accel, solve. |
 | `saveState(): ByteArray` / `restoreState(blob)` | Versioned save/restore (hash + MuJoCo-version checked natively). |
 | `startRecording(path, recordApplied=true)` / `stopRecording()` | Record submitted frames to a `.bactr` file. |
 | `close()` | Stop the sim thread, free MuJoCo, invalidate the handle. Idempotent. |
@@ -49,15 +51,23 @@ rt.close()
 modelId, packageHash, mujocoVersion
 nq, nv, nu, na, nsite, ntendon
 modelTimestepS, activationIntervalS, substepsPerFrame
+nspindle, fusimotorMode                             // afferent block (ABI minor 3)
 channels: List<ActivationChannel>   // index, name, minimum, maximum, isMuscle, hasActivation
+joints: List<JointInfo>             // index, name, type, qposAdr, dofAdr, limited, range[2] (ABI minor 4)
 channelCount, channelNames, channelRanges
 outputProfiles: List<String>
 channelIndex(name): Int
+jointIndex(name): Int               // MuJoCo joint id for a manifest joint name, or -1
 ```
 
 `channels` order **is** the activation vector order: `activation[i]` drives
 `channels[i]`. Verified models: `myoElbow` 1/1/6/6, `myoHand` 23/23/39/39, `myoArm`
 38/38/63/63, all at 2 ms timestep / 10 ms interval / 5 substeps.
+
+`joints` (ABI minor 4) is the manifest joint list, used to build inverse-activation
+targets by name: `modelInfo.jointIndex("index_mcp_flex")` → the id to pass in
+`inverseActivationForJoints(jointIndex, value, normalized)`. Only single-DOF hinge/
+slide joints (`JointInfo.isSingleDof`) are valid inverse-activation targets.
 
 ## BiomechState
 
@@ -105,6 +115,12 @@ mismatch, serialize, use-after-close, asset hash/incompleteness). `status` is th
 ABI `BioStatus` (negative) or a `BiomechException.Codes` wrapper code. Recoverable
 per-frame conditions are return values (`SubmitResult`, nullable `pollState`), never
 exceptions.
+
+`inverseActivation` / `inverseActivationForJoints` throw `BiomechException` with
+`Codes.INFEASIBLE` (−12, ABI minor 4) when the kinematic target cannot be produced
+within tolerance (the muscles saturate) — treat that posture/level as unrealizable,
+not as a supervised target — and `Codes.INVALID_ARGUMENT` on a dimension/joint-type
+mismatch.
 
 ## Replay
 

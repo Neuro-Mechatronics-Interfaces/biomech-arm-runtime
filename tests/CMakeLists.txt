@@ -53,6 +53,18 @@ target_include_directories(test_spindle PRIVATE
     ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/include)
 add_test(NAME spindle COMMAND test_spindle)
 
+# Inverse-activation static-optimization QP (ABI minor 4): the muscle-redundancy
+# resolver behind bio_inverse_activation. Pure math (no MuJoCo) -- the mj_inverse
+# + moment-arm assembly needs a MuJoCo build to verify, but the solver kernel is
+# tested here on synthetic moment/gain matrices (feasible / redundant / weighted /
+# bounds / infeasible), in the MuJoCo-free CI gate.
+add_executable(test_static_optimization
+    inverse/test_static_optimization.cpp
+    ${CMAKE_SOURCE_DIR}/src/inverse/static_optimization.cpp)
+target_include_directories(test_static_optimization PRIVATE
+    ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME static_optimization COMMAND test_static_optimization)
+
 # Active biomechanical regression (Phase 3F): run the native lockstep physcheck
 # on a packaged model when it is present (packaged models are gitignored and
 # regenerated, so this is conditional rather than a hard dependency). Verified

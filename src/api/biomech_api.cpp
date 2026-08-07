@@ -43,6 +43,7 @@ BIOMECH_API const char* bio_status_string(int status) {
         case BIO_ERR_SERIALIZE: return "serialize/restore failed";
         case BIO_ERR_NUMERICAL: return "numerical/invalid state";
         case BIO_ERR_NOT_RUNNING: return "runtime not running";
+        case BIO_ERR_INFEASIBLE: return "inverse target infeasible (best-effort result written)";
         default: return "internal error";
     }
 }
@@ -145,6 +146,24 @@ BIOMECH_API int bio_set_gravity(BioHandle* h, const double gravity[3]) {
 BIOMECH_API int bio_submit_fusimotor(BioHandle* h, const float* gamma, uint32_t count) {
     if (!h || !gamma) return BIO_ERR_INVALID_ARGUMENT;
     return h->rt->submit_fusimotor(gamma, count);
+}
+
+BIOMECH_API int bio_inverse_activation(BioHandle* h,
+                                       const double* qpos, uint32_t nq,
+                                       const double* qvel, const double* qacc, uint32_t nv,
+                                       double* out_activation, uint32_t nu) {
+    if (!h || !qpos || !out_activation) return BIO_ERR_INVALID_ARGUMENT;
+    return h->rt->inverse_activation(qpos, nq, qvel, qacc, nv, out_activation, nu);
+}
+
+BIOMECH_API int bio_inverse_activation_for_joints(BioHandle* h,
+                                                  const uint32_t* joint_index, const double* value,
+                                                  uint32_t count, int normalized,
+                                                  double* out_activation, uint32_t nu) {
+    if (!h || !out_activation) return BIO_ERR_INVALID_ARGUMENT;
+    if (count > 0 && (!joint_index || !value)) return BIO_ERR_INVALID_ARGUMENT;
+    return h->rt->inverse_activation_for_joints(joint_index, value, count, normalized,
+                                                out_activation, nu);
 }
 
 BIOMECH_API void bio_destroy(BioHandle* h) {

@@ -425,6 +425,81 @@ Java_com_biomech_runtime_NativeBridge_submitFusimotor(
     return bio_submit_fusimotor(rt->h, rt->fusi_scratch.data(), static_cast<uint32_t>(n));
 }
 
+// -------- inverse activation (ABI minor 4) ---------------------------------
+// Both fill the caller-provided outActivation (length nu) and RETURN the raw
+// BioStatus: 0 == BIO_OK, -12 == BIO_ERR_INFEASIBLE (outActivation still filled
+// best-effort), negative else. The Kotlin wrapper decides what to throw. No
+// MuJoCo type crosses JNI; only double arrays, like the state copy-out.
+JNIEXPORT jint JNICALL
+Java_com_biomech_runtime_NativeBridge_inverseActivation(
+        JNIEnv* env, jobject, jlong handle, jdoubleArray qpos, jdoubleArray qvel,
+        jdoubleArray qacc, jdoubleArray outActivation) {
+    AndroidRuntime* rt = asRt(handle);
+    if (!rt || !qpos || !outActivation) return BIO_ERR_INVALID_ARGUMENT;
+
+    const jsize nq = env->GetArrayLength(qpos);
+    const jsize nu = env->GetArrayLength(outActivation);
+    // qvel/qacc are optional (null => quasi-static hold). When present they set nv.
+    jsize nv = qvel ? env->GetArrayLength(qvel) : (qacc ? env->GetArrayLength(qacc) : 0);
+
+    std::vector<double> qp(static_cast<size_t>(nq));
+    env->GetDoubleArrayRegion(qpos, 0, nq, qp.data());
+    std::vector<double> qv, qa;
+    const double* qvp = nullptr;
+    const double* qap = nullptr;
+    if (qvel) {
+        qv.resize(static_cast<size_t>(nv));
+        env->GetDoubleArrayRegion(qvel, 0, nv, qv.data());
+        qvp = qv.data();
+    }
+    if (qacc) {
+        const jsize na = env->GetArrayLength(qacc);
+        if (nv == 0) nv = na;
+        qa.resize(static_cast<size_t>(na));
+        env->GetDoubleArrayRegion(qacc, 0, na, qa.data());
+        qap = qa.data();
+    }
+
+    std::vector<double> out(static_cast<size_t>(nu), 0.0);
+    int status = bio_inverse_activation(rt->h, qp.data(), static_cast<uint32_t>(nq), qvp, qap,
+                                        static_cast<uint32_t>(nv), out.data(),
+                                        static_cast<uint32_t>(nu));
+    // Write the (best-effort) activation back even on BIO_ERR_INFEASIBLE.
+    if (status == BIO_OK || status == BIO_ERR_INFEASIBLE)
+        env->SetDoubleArrayRegion(outActivation, 0, nu, out.data());
+    return status;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_biomech_runtime_NativeBridge_inverseActivationForJoints(
+        JNIEnv* env, jobject, jlong handle, jintArray jointIndex, jdoubleArray value,
+        jboolean normalized, jdoubleArray outActivation) {
+    AndroidRuntime* rt = asRt(handle);
+    if (!rt || !outActivation) return BIO_ERR_INVALID_ARGUMENT;
+
+    const jsize count = jointIndex ? env->GetArrayLength(jointIndex) : 0;
+    if (value && env->GetArrayLength(value) != count) return BIO_ERR_INVALID_ARGUMENT;
+    const jsize nu = env->GetArrayLength(outActivation);
+
+    std::vector<uint32_t> idx(static_cast<size_t>(count));
+    std::vector<double> val(static_cast<size_t>(count));
+    if (count > 0) {
+        if (!value) return BIO_ERR_INVALID_ARGUMENT;
+        std::vector<jint> tmp(static_cast<size_t>(count));
+        env->GetIntArrayRegion(jointIndex, 0, count, tmp.data());
+        for (jsize i = 0; i < count; ++i) idx[i] = static_cast<uint32_t>(tmp[i]);
+        env->GetDoubleArrayRegion(value, 0, count, val.data());
+    }
+
+    std::vector<double> out(static_cast<size_t>(nu), 0.0);
+    int status = bio_inverse_activation_for_joints(
+        rt->h, count ? idx.data() : nullptr, count ? val.data() : nullptr,
+        static_cast<uint32_t>(count), normalized ? 1 : 0, out.data(), static_cast<uint32_t>(nu));
+    if (status == BIO_OK || status == BIO_ERR_INFEASIBLE)
+        env->SetDoubleArrayRegion(outActivation, 0, nu, out.data());
+    return status;
+}
+
 JNIEXPORT jint JNICALL
 Java_com_biomech_runtime_NativeBridge_reset(
         JNIEnv*, jobject, jlong handle, jboolean useKeyframe, jint keyframeIndex,
