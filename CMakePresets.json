@@ -46,8 +46,8 @@
       "description": "Builds the vendored MuJoCo source tree (submodule pinned to a release tag).",
       "inherits": "base",
       "cacheVariables": {
-        "CMAKE_C_COMPILER": "clang-cl",
-        "CMAKE_CXX_COMPILER": "clang-cl",
+        "CMAKE_C_COMPILER": "cl",
+        "CMAKE_CXX_COMPILER": "cl",
         "BIOMECH_MUJOCO_FROM_SOURCE": "ON"
       }
     },
