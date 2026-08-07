@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(biomech_arm_runtime
-    VERSION 0.4.0
+    VERSION 0.5.0
     DESCRIPTION "Native soft-real-time biomechanical arm runtime around MuJoCo"
     LANGUAGES C CXX)
 

@@ -310,8 +310,6 @@ mjData* Simulator::inverse_scratch() {
 int Simulator::solve_inverse_on_scratch(double* out_activation, uint32_t nu) {
     mjModel* m = model_.handle();
     mjData* s = inv_d_;
-    const int nv = m->nv;
-    const int NU = m->nu;
 
     // Inverse dynamics: qfrc_inverse is the generalized force the actuators (and
     // any applied/external force -- zero on the scratch) must supply to realize
@@ -320,6 +318,16 @@ int Simulator::solve_inverse_on_scratch(double* out_activation, uint32_t nu) {
     // yields the correct antigravity activation. It also populates the transmission
     // moments and actuator length/velocity used below.
     mj_inverse(m, s);
+    return solve_static_opt_on_scratch(s->qfrc_inverse, out_activation, nu);
+}
+
+int Simulator::solve_static_opt_on_scratch(const double* rhs, double* out_activation,
+                                           uint32_t nu, const double* weights,
+                                           const uint8_t* constrained_dofs) {
+    mjModel* m = model_.handle();
+    mjData* s = inv_d_;
+    const int nv = m->nv;
+    const int NU = m->nu;
 
     // Actuated relation: qfrc_actuator[dof] = sum_i moment_{i,dof} * force_i, with
     // muscle force_i = gain_i(l,v) * a_i + bias_i(l) (MuJoCo's affine-in-activation
@@ -330,7 +338,7 @@ int Simulator::solve_inverse_on_scratch(double* out_activation, uint32_t nu) {
     // Then solve_static_optimization resolves the redundancy (min sum a_i^2).
     std::vector<double> A(static_cast<size_t>(nv) * NU, 0.0);
     std::vector<double> b(static_cast<size_t>(nv));
-    for (int j = 0; j < nv; ++j) b[j] = s->qfrc_inverse[j];
+    for (int j = 0; j < nv; ++j) b[j] = rhs[j];
 
     for (int i = 0; i < NU; ++i) {
         const double len = s->actuator_length[i];
@@ -366,6 +374,18 @@ int Simulator::solve_inverse_on_scratch(double* out_activation, uint32_t nu) {
         }
     }
 
+    // Free DOFs: where constrained_dofs[j] == 0, drop that row entirely (zero its A
+    // row and b) so it imposes no constraint -- the target is enforced only on the
+    // selected DOFs and muscle side-effects elsewhere are neither required nor
+    // penalized. NULL keeps every DOF constrained.
+    if (constrained_dofs) {
+        for (int j = 0; j < nv; ++j) {
+            if (constrained_dofs[j]) continue;
+            b[static_cast<size_t>(j)] = 0.0;
+            for (int i = 0; i < NU; ++i) A[static_cast<size_t>(j) * NU + i] = 0.0;
+        }
+    }
+
     // Feasibility tolerance scaled to the target generalized-force magnitude: a
     // fixed absolute tolerance would be too tight for large torques and too loose
     // for tiny ones. 0.1% of ||b|| with a small absolute floor.
@@ -376,7 +396,7 @@ int Simulator::solve_inverse_on_scratch(double* out_activation, uint32_t nu) {
     inverse::StaticOptOptions opt;
     opt.feasibility_tol = std::max(1e-6, 1e-3 * bn);
     const inverse::StaticOptResult r =
-        inverse::solve_static_optimization(A.data(), nv, NU, b.data(), nullptr, out_activation, opt);
+        inverse::solve_static_optimization(A.data(), nv, NU, b.data(), weights, out_activation, opt);
     (void)nu; // nu == NU, validated by the caller
     return r.feasible ? BIO_OK : BIO_ERR_INFEASIBLE;
 }
@@ -433,6 +453,49 @@ int Simulator::inverse_activation_for_joints(const uint32_t* joint_index, const 
         s->qpos[adr] = v;
     }
     return solve_inverse_on_scratch(out_activation, nu);
+}
+
+int Simulator::solve_activation_for_generalized_force(const double* qpos, uint32_t nq,
+                                                      const double* qfrc, uint32_t nv,
+                                                      double* out_activation, uint32_t nu,
+                                                      const double* activation_weights,
+                                                      const uint8_t* constrained_dofs) {
+    mjModel* m = model_.handle();
+    if (!qpos || !qfrc || !out_activation) return BIO_ERR_INVALID_ARGUMENT;
+    if (nq != static_cast<uint32_t>(m->nq) || nv != static_cast<uint32_t>(m->nv) ||
+        nu != static_cast<uint32_t>(m->nu))
+        return BIO_ERR_INVALID_ARGUMENT;
+    mjData* s = inverse_scratch();
+    if (!s) return BIO_ERR_INTERNAL;
+
+    mj_resetData(m, s); // clean baseline: act/warmstart/applied all zero
+    std::memcpy(s->qpos, qpos, sizeof(double) * nq);
+    // Isometric: qvel = qacc = 0 (mj_resetData zeroed them). mj_inverse evaluates
+    // the transmission (moment arms, actuator length/velocity) at this posture; its
+    // qfrc_inverse is the gravity+passive hold torque, which we DISCARD -- the
+    // caller's `qfrc` is used verbatim as the static-optimization target so a
+    // zero-at-rest voluntary torque yields a zero-at-rest activation. Optional
+    // per-actuator cost weights steer the redundancy (e.g. off unobservable muscles).
+    mj_inverse(m, s);
+    return solve_static_opt_on_scratch(qfrc, out_activation, nu, activation_weights,
+                                       constrained_dofs);
+}
+
+int Simulator::bias_force(const double* qpos, uint32_t nq, double* out_qfrc, uint32_t nv) {
+    mjModel* m = model_.handle();
+    if (!qpos || !out_qfrc) return BIO_ERR_INVALID_ARGUMENT;
+    if (nq != static_cast<uint32_t>(m->nq) || nv != static_cast<uint32_t>(m->nv))
+        return BIO_ERR_INVALID_ARGUMENT;
+    mjData* s = inverse_scratch();
+    if (!s) return BIO_ERR_INTERNAL;
+
+    mj_resetData(m, s);
+    std::memcpy(s->qpos, qpos, sizeof(double) * nq);
+    // qvel = qacc = 0 -> qfrc_inverse is exactly the gravity + passive generalized
+    // force required to hold the model statically at this posture.
+    mj_inverse(m, s);
+    std::memcpy(out_qfrc, s->qfrc_inverse, sizeof(double) * nv);
+    return BIO_OK;
 }
 
 bool Simulator::run_frame(int64_t now_ns, state::StateSnapshot& out) {

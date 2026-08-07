@@ -68,6 +68,15 @@ public:
                                       uint32_t count, int normalized, double* out_activation,
                                       uint32_t nu);
 
+    // Torque-target static optimization (ABI minor 5). Control-plane, same mutex /
+    // scratch discipline as the inverse solves.
+    int solve_activation_for_generalized_force(const double* qpos, uint32_t nq,
+                                               const double* qfrc, uint32_t nv,
+                                               double* out_activation, uint32_t nu,
+                                               const double* activation_weights,
+                                               const uint8_t* constrained_dofs);
+    int bias_force(const double* qpos, uint32_t nq, double* out_qfrc, uint32_t nv);
+
 private:
     Runtime() = default;
     void sim_loop();

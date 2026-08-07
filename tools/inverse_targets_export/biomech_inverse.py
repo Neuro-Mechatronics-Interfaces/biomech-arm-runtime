@@ -129,6 +129,23 @@ class Runtime:
         ]
         L.bio_set_gravity.restype = C.c_int
         L.bio_set_gravity.argtypes = [C.c_void_p, C.POINTER(C.c_double)]
+        # ABI minor 5: torque-target static optimization
+        L.bio_solve_activation_for_generalized_force.restype = C.c_int
+        L.bio_solve_activation_for_generalized_force.argtypes = [
+            C.c_void_p,
+            C.POINTER(C.c_double),  # qpos
+            C.c_uint32,             # nq
+            C.POINTER(C.c_double),  # qfrc
+            C.c_uint32,             # nv
+            C.POINTER(C.c_double),  # out
+            C.c_uint32,             # nu
+            C.POINTER(C.c_double),  # activation_weights or NULL
+            C.POINTER(C.c_uint8),   # constrained_dofs or NULL
+        ]
+        L.bio_bias_force.restype = C.c_int
+        L.bio_bias_force.argtypes = [
+            C.c_void_p, C.POINTER(C.c_double), C.c_uint32, C.POINTER(C.c_double), C.c_uint32,
+        ]
 
     def status_string(self, status: int) -> str:
         return self._lib.bio_status_string(status).decode("utf-8")
@@ -166,6 +183,32 @@ class Runtime:
     def set_gravity(self, g):
         arr = (C.c_double * 3)(*[float(x) for x in g])
         return self._lib.bio_set_gravity(self._h, arr)
+
+    def solve_for_generalized_force(self, qpos, qfrc, weights=None, constrained_dofs=None):
+        """Isometric static-opt for a caller-supplied generalized-force RHS (ABI
+        minor 5). `weights` (len nu, or None) is the per-actuator redundancy cost
+        (None => uniform). `constrained_dofs` (len nv of 0/1, or None) selects which
+        DOFs the target is enforced on (None => all). Returns (status, activation)."""
+        nq = len(qpos)
+        nv = self.manifest["counts"]["nv"]
+        qp = (C.c_double * nq)(*[float(x) for x in qpos])
+        qf = (C.c_double * len(qfrc))(*[float(x) for x in qfrc])
+        out = (C.c_double * self.nu)()
+        w = (C.c_double * self.nu)(*[float(x) for x in weights]) if weights is not None else None
+        cd = ((C.c_uint8 * nv)(*[1 if x else 0 for x in constrained_dofs])
+              if constrained_dofs is not None else None)
+        rc = self._lib.bio_solve_activation_for_generalized_force(
+            self._h, qp, nq, qf, nv, out, self.nu, w, cd)
+        return rc, list(out)
+
+    def bias_force(self, qpos):
+        """Gravity+passive hold torque at qpos (ABI minor 5). Returns (status, nv-list)."""
+        nq = len(qpos)
+        nv = self.manifest["counts"]["nv"]
+        qp = (C.c_double * nq)(*[float(x) for x in qpos])
+        out = (C.c_double * nv)()
+        rc = self._lib.bio_bias_force(self._h, qp, nq, out, nv)
+        return rc, list(out)
 
     def close(self):
         if getattr(self, "_h", None):

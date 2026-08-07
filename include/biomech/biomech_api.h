@@ -46,7 +46,7 @@ extern "C" {
  * Versioning
  * -------------------------------------------------------------------------- */
 #define BIOMECH_ABI_VERSION_MAJOR 0
-#define BIOMECH_ABI_VERSION_MINOR 4
+#define BIOMECH_ABI_VERSION_MINOR 5
 #define BIOMECH_ABI_VERSION_PATCH 0
 
 /* Returns the ABI version the loaded library was built with, packed as
@@ -484,6 +484,71 @@ BIOMECH_API int bio_inverse_activation_for_joints(BioHandle* h,
                                                   const uint32_t* joint_index, const double* value,
                                                   uint32_t count, int normalized,
                                                   double* out_activation, uint32_t nu);
+
+/* --------------------------------------------------------------------------
+ * Torque-target activation solve (ABI minor 5).
+ *
+ * The two entry points above answer "what activations reproduce this posture /
+ * trajectory?" -- they run mj_inverse over a kinematic target, then resolve the
+ * muscle redundancy. For calibration against sEMG the relevant target is a
+ * GENERALIZED FORCE (joint torque), not a posture: sEMG amplitude tracks torque,
+ * a flexion torque REQUIRES flexors, and the minimum-effort solution carries no
+ * antagonist co-contraction. These entry points expose the static-optimization
+ * SECOND STAGE directly, with a caller-supplied right-hand side and no kinematic
+ * mj_inverse of a trajectory.
+ *
+ * Same discipline as the inverse solves: low-rate CONTROL-PLANE ops that briefly
+ * take the sim mutex and run on a dedicated SCRATCH mjData; the live integration
+ * state and lock-free rings are untouched. Do NOT call from the poll/submit hot
+ * path. out_activation has length nu (== manifest channelCount), manifest actuator
+ * order, every entry clamped to [0,1]. Same feasibility contract as the inverse:
+ * BIO_ERR_INFEASIBLE still writes the best-effort clamped activation. */
+
+/* Static optimization with a caller-supplied generalized-force right-hand side.
+ * Places the model at the fixed posture `qpos` with qvel = qacc = 0 (isometric:
+ * the muscle force-length is evaluated at that posture, force-velocity at zero
+ * velocity), evaluates the muscle transmission there, and returns the minimum-
+ * effort activations whose active muscle force produces the generalized force
+ * `qfrc` (length nv). This is bio_inverse_activation's second stage without the
+ * mj_inverse trajectory step: `qfrc` is used verbatim as the target -- gravity and
+ * passive forces are NOT added in (pass the zero-at-rest VOLUNTARY torque to get a
+ * zero-at-rest activation map; add bio_bias_force yourself if you want a held
+ * limb). nq must equal model nq, nv model nv, nu channelCount, else
+ * BIO_ERR_INVALID_ARGUMENT.
+ *
+ * `activation_weights` (length nu, or NULL) sets a per-actuator cost weight in the
+ * redundancy-resolution objective (min sum w_i a_i^2). NULL means all-ones (the
+ * plain min-effort solution). A large weight steers force off that actuator onto
+ * cheaper ones without excluding it outright -- e.g. weighting the intrinsic hand
+ * muscles high so a surface-EMG target (which cannot observe them) resolves onto
+ * the observable extrinsic muscles. Weights affect only which muscles share the
+ * load, never the target force itself.
+ *
+ * `constrained_dofs` (length nv, or NULL) selects which generalized coordinates the
+ * `qfrc` target is enforced on: a nonzero entry constrains that DOF to qfrc[dof];
+ * a zero entry leaves that DOF FREE (its qfrc row imposes nothing, and muscle side-
+ * effects there are neither required nor penalized). NULL constrains every DOF (the
+ * full target). Freeing the non-target DOFs isolates a joint's own actuation from
+ * the proximal stabilization it would otherwise force -- e.g. a per-digit target
+ * that constrains only that digit's joints, so a multi-joint muscle's wrist moment
+ * is not cancelled by spurious wrist co-contraction.
+ *
+ * Returns BIO_OK, BIO_ERR_INFEASIBLE (result still written), or
+ * BIO_ERR_INVALID_ARGUMENT. */
+BIOMECH_API int bio_solve_activation_for_generalized_force(
+    BioHandle* h, const double* qpos, uint32_t nq,
+    const double* qfrc, uint32_t nv, double* out_activation, uint32_t nu,
+    const double* activation_weights /*or NULL*/,
+    const uint8_t* constrained_dofs /*or NULL: all constrained*/);
+
+/* Convenience: the gravity + passive (bias) generalized force that holds the model
+ * statically at `qpos` (mj_inverse with qvel = qacc = 0, i.e. mjData.qfrc_inverse).
+ * Lets a caller add task torque on top of the postural hold if desired
+ * (qfrc_target = bias + tau). Writes nv values into out_qfrc. nq must equal model
+ * nq and nv model nv, else BIO_ERR_INVALID_ARGUMENT. Returns BIO_OK or
+ * BIO_ERR_INVALID_ARGUMENT. */
+BIOMECH_API int bio_bias_force(BioHandle* h, const double* qpos, uint32_t nq,
+                               double* out_qfrc, uint32_t nv);
 
 /* Stop the simulation thread (if any), free mjData/mjModel, and destroy the
  * handle. Safe to call with NULL. */

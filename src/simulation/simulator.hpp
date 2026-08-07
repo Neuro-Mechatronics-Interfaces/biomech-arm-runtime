@@ -97,12 +97,31 @@ public:
                                       uint32_t count, int normalized, double* out_activation,
                                       uint32_t nu);
 
+    // Torque-target static optimization (ABI minor 5). Same scratch-mjData
+    // discipline as inverse_activation. solve_activation_for_generalized_force
+    // isometrically resolves the redundancy for a caller-supplied qfrc RHS;
+    // bias_force returns the gravity+passive hold torque at qpos.
+    int solve_activation_for_generalized_force(const double* qpos, uint32_t nq,
+                                               const double* qfrc, uint32_t nv,
+                                               double* out_activation, uint32_t nu,
+                                               const double* activation_weights,
+                                               const uint8_t* constrained_dofs);
+    int bias_force(const double* qpos, uint32_t nq, double* out_qfrc, uint32_t nv);
+
 private:
     void apply_activation(int64_t now_ns);
     // Core inverse solve on inv_d_: mj_inverse for the required generalized force,
-    // build the actuated moment/gain system, static-optimize the redundancy. The
-    // scratch qpos/qvel/qacc must already be set. Returns a BioStatus.
+    // then the shared static-opt stage below. The scratch qpos/qvel/qacc must
+    // already be set. Returns a BioStatus.
     int solve_inverse_on_scratch(double* out_activation, uint32_t nu);
+    // Shared static-optimization second stage on inv_d_: given a target generalized
+    // force `rhs` (length nv) and mj_inverse ALREADY run on inv_d_ (transmission
+    // moments/lengths/velocities populated), build A[dof,i]=moment_i*gain_i and
+    // b[dof]=rhs[dof]-sum moment_i*bias_i, then solve min sum a^2 s.t. A a=b,
+    // 0<=a<=1. Returns BIO_OK or BIO_ERR_INFEASIBLE (out still written).
+    int solve_static_opt_on_scratch(const double* rhs, double* out_activation, uint32_t nu,
+                                    const double* weights = nullptr,
+                                    const uint8_t* constrained_dofs = nullptr);
     mjData* inverse_scratch(); // lazily mj_makeData(inv_d_)
     void apply_fusimotor();
     void apply_extrinsic();        // stage mocap/xfrc/gravity into mjData

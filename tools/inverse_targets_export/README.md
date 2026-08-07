@@ -1,176 +1,186 @@
-# biomech_inverse_targets exporter (schema v2, rate-aware)
+# biomech_inverse_targets exporter (schema v3, isometric torque targets)
 
 Generates `biomech_inverse_targets.json` — a subject-independent table of
-physically-derived muscle-activation targets — by running the ABI-0.4.0 inverse
-solver (`bio_inverse_activation`) of a real MuJoCo build of biomech-runtime
-offline. The MyoHID app aligns these to EMG channels **by actuator name** and
-regresses EMG → muscle activation against them. Because the table depends only on
-the model, one file per model serves every wearer.
+physically-derived muscle-activation targets — by running the ABI-**0.5.0**
+static-optimization solve of a real MuJoCo build of biomech-runtime offline. The
+MyoHID app aligns these to EMG channels **by actuator name** and regresses
+EMG → muscle activation against them. One file per model serves every wearer.
+
+## Why v3 = torque (supersedes v1 posture / v2 rate)
+
+The consumer regresses EMG → activation, and **sEMG amplitude tracks joint
+TORQUE, not joint angle**. Holding or moving a finger in free space needs almost
+no force, so a posture/motion target is physically degenerate for this purpose
+(v1 quasi-static finger flex ≡ ext; v2's rate axis co-contracted antagonists and
+saturated). Targeting a **torque** instead: producing a flexion torque *requires*
+flexors, the minimum-effort solution carries no antagonist co-contraction, and it
+is isometric (no velocity axis, no force-velocity saturation). The targets come
+out agonist-dominant, flex/ext-separable, graded, zero-at-rest, and MLP-friendly.
 
 ## Run
 
 ```
-python export_inverse_targets.py --model  models/packaged/myoHand/model/model.xml --dll build/windows-prebuilt-release-msvc/bin/biomech.dll --out C:/MyRepos/Python/Mudra/android/MyoHID/app/src/main/assets/biomech/inverse_targets/biomech_inverse_targets.json --assets android/MyoHID/app/src/main/assets/biomech_inverse_targets.json
+python tools/inverse_targets_export/export_inverse_targets.py \
+  --model  models/packaged/myoHand/model/model.xml \
+  --dll    build/windows-prebuilt-release-msvc/bin/biomech.dll \
+  --out    <app-repo>/app/src/main/assets/biomech/inverse_targets/biomech_inverse_targets.json \
+  [--assets android/MyoHID/app/src/main/assets/biomech_inverse_targets.json]
 ```
 
-The exporter needs only the biomech DLL via `ctypes` (see `biomech_inverse.py`) —
-no MuJoCo/NumPy. It confirms `bio_abi_version() == 0x000400` at start. `mujoco.dll`
-must sit next to `biomech.dll` (the standard build layout).
+Needs the biomech DLL (via `ctypes`) plus `mujoco==3.2.6` + `numpy` (dev deps, for
+the moment/passive-force construction). Confirms `bio_abi_version() >= 0x000500` at
+start. `mujoco.dll` must sit next to `biomech.dll`. Output is deterministic
+(byte-identical across runs).
 
-Prerequisite: a real MuJoCo **build** of biomech-runtime (not just a syntax
-compile). The committed `build/windows-prebuilt-release-msvc/bin/biomech.dll`
-(build string `biomech 0.4.0`) is such a build and is what this table was
-produced with.
+Prerequisite: a real MuJoCo **build** of biomech-runtime exposing
+`bio_solve_activation_for_generalized_force` (build string `biomech 0.5.0`).
 
 ---
 
-## Official v2 schema (for the app parser)
+## Official v3 schema (for the app parser)
 
 ```jsonc
 {
-  "schema_version": 2,                 // integer, == 2
-  "model_id": "myoHand",               // string
-  "levels": [0.0, 0.25, 0.5, 0.75, 1.0],   // posture fraction along the movement
-  "rates":  [-2.0, -1.0, 0.0, 1.0, 2.0],   // signed d(level)/dt, level-units/sec; 0 = quasi-static hold
-  "channels": ["ECRL", "ECRB", ...],   // nu actuator names; app aligns BY NAME (order is free)
-  "rest": [ /* nu floats in [0,1] */ ],// neutral posture (qpos0), quasi-static, gravity+passive loaded
+  "schema_version": 3,                       // integer, == 3
+  "target_kind": "torque_isometric",         // string tag
+  "model_id": "myoHand",                      // string
+  "levels": [0.0, 0.25, 0.5, 0.75, 1.0],      // torque fraction of the movement's tau_max
+  "channels": ["ECRL", "ECRB", ...],          // nu actuator names; align BY NAME (order is free)
+  "rest": [ /* nu zeros */ ],                 // zero-baseline: EMG at rest -> zero activation
   "movements": {
-    // EXACTLY these 14 keys:
-    // thumb_flex, thumb_ext, index_flex, index_ext, middle_flex, middle_ext,
-    // ring_flex, ring_ext, little_flex, little_ext,
+    // EXACTLY 14 keys: thumb_flex, thumb_ext, index_flex, index_ext,
+    // middle_flex, middle_ext, ring_flex, ring_ext, little_flex, little_ext,
     // wrist_flex, wrist_ext, wrist_radial, wrist_ulnar
-    "index_flex": [                    // 3-D: [level][rate][channel]
-      [ [ /*L0,R0: nu floats*/ ], [ /*L0,R1*/ ], [ /*L0,R2*/ ], [ /*L0,R3*/ ], [ /*L0,R4*/ ] ],
-      [ [ /*L1,R0*/ ], ... ],          // one inner row per rate
-      /* ... one block per level ... */
+    "index_flex": [                 // [level][channel]  (2-D)
+      [ /*L0: nu floats*/ ], [ /*L1*/ ], [ /*L2*/ ], [ /*L3*/ ], [ /*L4*/ ]
     ]
-    /* ... 13 more movements ... */
+    /* ... 13 more ... */
   }
 }
 ```
 
-### Shape contract (what the parser must enforce)
-- `movements[m]` has length `len(levels)`.
-- `movements[m][i]` has length `len(rates)`.
-- `movements[m][i][j]` has length `len(channels)` (== `nu`); every value ∈ `[0,1]`.
-- `rest` has length `len(channels)`.
-- Indexing is `movements[movement][level_index][rate_index][channel_index]`, with
-  `level_index`/`rate_index` into the top-level `levels`/`rates` arrays and
-  `channel_index` into `channels`.
+**Shape contract:** `movements[m].length == levels.length`; each
+`movements[m][i].length == channels.length == nu`; every value ∈ `[0,1]`;
+`rest.length == nu` (all zeros). Index as `movements[movement][levelIndex][channelIndex]`.
 
-### Difference from v1 (what changed for the parser)
-- New top-level `rates` array.
-- `movements[m]` gains a middle **rate** axis: it is now `[level][rate][channel]`
-  (3-D) instead of v1's `[level][channel]` (2-D).
-- `rest`, `channels`, `levels`, `model_id` are unchanged in meaning. `rest` is the
-  `rate = 0`, `level = 0` quasi-static neutral hold.
-- v1's `[level][channel]` slice is recoverable as `movements[m][level][rate==0.0]`
-  (the `rates.index(0.0)` column) if a v1-style consumer is still needed.
-
-Values are deterministic (byte-identical across runs): sorted movement keys, fixed
-6-dp float formatting, no timestamps.
+This is the **same 2-D shape as v1** (no `rates` axis). Differences: `schema_version`
+is 3, a `target_kind` tag is added, and `rest` is all-zeros (torque targets are the
+voluntary component, zero at rest — the app's regression baseline).
 
 ---
 
-## Movement → joint mapping (lives here; the app is joint-agnostic)
+## Method (per movement, torque level in `levels`)
 
-For each movement, from the rest pose (qpos0 — **all-zero** for myoHand; no
-keyframe), each addressed single-DOF joint is driven:
+1. **Neutral posture** `qpos = qpos0` (myoHand ships no keyframe).
+2. **Target torque** `qfrc = level · tau_max · tau_dir`, where `tau_dir` is the unit
+   generalized force the movement's **agonist muscles** produce at the neutral
+   posture, on the movement's own joints:
+   `tau_dir = normalize( Σ_agonist moment_a · gain_a )`. This is the isometric joint
+   torque characteristic of the movement (index flexion = the torque FDS2+FDP2
+   make). Being muscle-consistent, its **sign is correct by construction** and it
+   does not force antagonist co-contraction from multi-joint coupling.
+   *(An endpoint force `J(tip)^T·F` was tried first per the task framing; for the
+   index, FDP2's coupling across MCP/PIP/DIP made the min-effort solve co-contract
+   EIP/EDC regardless of the force sign, so the agonist-moment torque replaced it.)*
+3. **Constrain only the movement's own joints** (`constrained_dofs`); wrist/forearm
+   are left FREE, so a multi-joint muscle's proximal moment isn't cancelled by
+   spurious wrist co-contraction. Critical for the thumb — FPL/EPL have *larger*
+   wrist than thumb moment arms; without this, ECU dominated "thumb flexion".
+4. **Weight intrinsic hand muscles high** (`activation_weights`) — opponens,
+   interossei (RI/UI), lumbricals (LU). Surface forearm EMG cannot observe them, so
+   the torque resolves onto the observable **extrinsic** muscles instead. Without
+   this the min-effort solve makes an interosseous #1 for finger movements.
+5. **Zero-at-rest (active-only).** The static-opt's `b` carries the muscle passive
+   bias, so `solve(qfrc=0)` at qpos0 is a nonzero passive-cancellation baseline
+   (EDC2≈0.66). We target active force only by passing `qfrc = tau + p`,
+   `p[dof] = Σ_i moment_i,dof · muscle_bias_i`, so the solver's internal
+   `b = (tau+p) − p = tau`; hence `level 0 → all-zero` exactly.
+6. `activation = bio_solve_activation_for_generalized_force(qpos0, tau+p, weights, cdofs)`.
+7. `tau_max` is tuned per movement (bisection) so the full-level peak over all
+   channels ≈ 0.9 — strong but nothing pinned at 1.0.
 
-```
-qpos_j(level) = level * posture_excursion_j        # absolute joint coordinate
-qvel_j(rate)  = rate  * velocity_excursion_j        # constant-rate solve => qacc = 0
-```
+The **movement → joint / agonist mapping lives here** (the app is joint-agnostic);
+the thumb uses MP+IP only (CMC dropped — APL/abductors live there). Flexion senses
+were verified empirically via tendon shortening (`diag_length.py`).
 
-`posture_excursion_j` is the joint's signed displacement at `level = 1` (toward the
-movement's posture end); `velocity_excursion_j` is the joint velocity at `rate = 1`.
+### Tuned `tau_max` (N·m, peak agonist ≈ 0.9 at level 1)
 
-### Directions are empirically verified, not guessed
-`diag_length.py` perturbs each joint and checks which tendon **shortens** (the
-agonist shortens during its movement). Findings a name/ROM reading gets wrong:
-- **wrist "deviation": `+qpos` = RADIAL** (radial deviators FCR/ECRL shorten),
-  despite the larger positive ROM suggesting ulnar.
-- **the thumb is sign-inconsistent across its own joints**: `cmc_flexion +`=flexion,
-  but `mp_flexion +` and `ip_flexion +` = **extension** (FPL lengthens there).
-
-| movement | joints (posture end → velocity dir) |
-|---|---|
-| thumb_flex | cmc_flexion→flex, mp_flexion→flex(−end), ip_flexion→flex(−end); vel = posture dir |
-| thumb_ext  | cmc_flexion→ext(−end), mp_flexion→ext(+end), ip_flexion→ext(+end); vel = posture dir |
-| index/middle/ring/little_flex | mcp/pm/md flexion → +end (flexion); vel toward flexion |
-| index/middle/ring/little_ext  | **flexed baseline**: posture → +end (flexion), **vel toward extension (−)** |
-| wrist_flex | flexion → +end; vel toward flexion |
-| wrist_ext  | flexion → −end; vel toward extension |
-| wrist_radial | deviation → +end (radial); vel toward radial |
-| wrist_ulnar  | deviation → −end (ulnar); vel toward ulnar |
-
-### Why the rate axis exists (v1 finding)
-A pure quasi-static hold of myoHand barely loads the digits (total required
-generalized force ‖qfrc_inverse‖ ≈ 0.17 N·m at qpos0) and the held postures sit
-near their **passive** equilibrium, so holding them needs ≈ 0 active agonist force.
-A v1 quasi-static-only table therefore recruits the expected agonist in **1 of 14**
-movements, with 4 finger-extension movements degenerate (rest already sits at the
-finger extension limit). Adding a signed **rate** = d(level)/dt drives `qvel`, so
-the agonists must fire against joint damping + the muscle force-velocity curve,
-with the correct sign (rate > 0 → flexors, rate < 0 → extensors). rate = 0 recovers
-the quasi-static hold.
-
-### Finger extension: flexed-baseline convention
-myoHand's rest is at the finger extension limit, so pure extension has no posture
-room. Finger-extension movements instead anchor the posture **flexed**
-(`posture_excursion = +flexion range`) and point the velocity toward **extension**
-(`velocity_excursion` negative). This yields EDC/EIP-dominant, correct-sign
-extensor targets. Accepted consequence: for a finger, `*_ext[L][+rate]` equals
-`*_flex[L][−rate]` — the flex/ext pair shares its DOF axis.
+| movement | tau_max | movement | tau_max |
+|---|---|---|---|
+| index_flex | 3.59 | index_ext | 0.77 |
+| middle_flex | 4.91 | middle_ext | 0.77 |
+| ring_flex | 1.84 | ring_ext | 0.85 |
+| little_flex | 1.13 | little_ext | 1.23 |
+| thumb_flex | 2.03 | thumb_ext | 1.07 |
+| wrist_flex | 17.49 | wrist_ext | 8.64 |
+| wrist_radial | 12.61 | wrist_ulnar | 8.97 |
 
 ---
 
-## Acceptance / quality notes
+## New C ABI (ABI minor 4 → 5, additive)
 
-- **Solver validated.** The C-ABI inverse (`bio_inverse_activation`, never before
-  behavior-run) was cross-checked against an independent MuJoCo 3.2.6 + SciPy
-  bounded-least-squares reference on the same A/b (`diag_crosscheck.py`): they agree
-  to `max|Δ| = 0.0013`. No solver bug.
-- **Agonist recruitment (`eval_v2.py`).** All **14/14** movements recruit an
-  anatomically-expected agonist within the top-4 of the rate-induced response
-  (`cell[level=0.75, rate=+2] − cell[·, rate=0]`). Strong/clear: index_flex
-  (FDP2 +0.72), index_ext (EDC2/EIP ≈ +0.99), little_flex (FDP5 +0.99), middle_ext
-  (EDC3 +0.93), thumb_flex (FPL +0.12), thumb_ext (EPL +0.16). **Weaker / muddier
-  (documented, not blocking):** wrist movements — the wrist muscles are strong so
-  the velocity term is small relative to the baseline; `wrist_radial` still shows
-  APL (a thumb muscle) leading with ECRL only +0.04, and `wrist_ext` shows the
-  index-extensor EDC2 leading via cross-coupling. Interossei/lumbricals (UI_UB,
-  LU_RB, RI) co-lead several finger movements (they are genuine MCP flexors / IP
-  extensors, so their presence is anatomically correct, not an error).
-- **Rest baseline.** `rest` is not "small": EDC2 ≈ 0.60, sum ≈ 1.27. This is the
-  real active force to hold the fingers straight at qpos0 against net passive flexor
-  pull. The same baseline appears in every cell whose joints are not the ones being
-  moved (the non-moving joints are held at qpos0), so movements that do not involve
-  the index still carry an EDC2 offset. If the fitter wants the pure movement
-  response it should use the rate-induced or per-movement delta rather than the raw
-  vector. (Removing this baseline would be a further modeling change — not done.)
-- **INFEASIBLE flag.** All 351 solves return `BIO_ERR_INFEASIBLE` (best-effort
-  activation still written, never a silent clamp). The residual is a mild
-  ~1.6 %-of-‖b‖ amount localized to `mp_flexion` (a small thumb-MP under-actuation
-  present at every posture, since the thumb sits at qpos0 in most cells) plus, at
-  the fast rates, genuine force-velocity saturation. **62 cells** saturate ≥ 1
-  channel at 1.0 (fast |rate| = 2). These are physically meaningful, not solver
-  failures.
+```c
+/* Isometric static-opt with a caller-supplied generalized-force RHS. Places the
+ * model at qpos (qvel=qacc=0), returns min-effort activations producing qfrc.
+ * activation_weights (len nu, or NULL): per-actuator redundancy cost.
+ * constrained_dofs (len nv of 0/1, or NULL): which DOFs the target is enforced on
+ * (0 => that DOF left free). BIO_ERR_INFEASIBLE still writes best-effort. */
+int bio_solve_activation_for_generalized_force(
+    BioHandle* h, const double* qpos, uint32_t nq,
+    const double* qfrc, uint32_t nv, double* out_activation, uint32_t nu,
+    const double* activation_weights /*or NULL*/,
+    const uint8_t* constrained_dofs  /*or NULL: all constrained*/);
 
-## Non-goals honored
-- The exporter does not touch the runtime hot path — `bio_inverse_activation` is a
-  control-plane call on a scratch mjData.
-- The movement→joint mapping lives entirely in this tool; the app stays
-  joint-agnostic and aligns by actuator name.
+/* Gravity + passive hold torque at qpos (mj_inverse, qvel=qacc=0). */
+int bio_bias_force(BioHandle* h, const double* qpos, uint32_t nq,
+                   double* out_qfrc, uint32_t nv);
+```
+
+Surfaced through `src/api/biomech_api.cpp` → `runtime` → `simulator` (reusing the
+validated static-optimization stage), and mirrored in the Android JNI
+(`NativeBridge.solveActivationForGeneralizedForce` / `biasForce`) and Kotlin
+(`BiomechRuntime.solveActivationForGeneralizedForce` / `biasForce`). Control-plane
+ops (sim mutex, scratch mjData); never on the hot path. The `activation_weights`
+and `constrained_dofs` arguments beyond the original task signature are both
+optional (NULL preserves the plain solve) and were needed to meet the acceptance
+(intrinsic exclusion; per-digit isolation). AAR `biomech.libraryVersion` = 0.5.0.
+
+---
+
+## Acceptance / eval (`eval_v3.py`) — OVERALL: PASS
+
+On the delta-above-rest vector (rest = zeros) at full level:
+
+| movement | #1 | agonist #1 | no antagonist top-3 | graded |
+|---|---|---|---|---|
+| thumb_flex | FPL | ✓ | ✓ | ✓ |
+| thumb_ext | EPL | ✓ | ✓ | ✓ |
+| index_flex | FDP2 | ✓ | ✓ | ✓ |
+| index_ext | EDC2 | ✓ | ✓ | ✓ |
+| middle_flex | FDS3 | ✓ | ✓ | ✓ |
+| middle_ext | EDC3 | ✓ | ✓ | ✓ |
+| ring_flex | FDP4 | ✓ | ✓ | ✓ |
+| ring_ext | EDC4 | ✓ | ✓ | ✓ |
+| little_flex | FDP5 | ✓ | ✓ | ✓ |
+| little_ext | EDC5 | ✓ | ✓ | ✓ |
+| wrist_flex | FCU | ✓ | ✓ | ✓ |
+| wrist_ext | ECRL | ✓ | ✓ | ✓ |
+| wrist_radial | ECRL | ✓ | ✓ | ✓ |
+| wrist_ulnar | FCU | ✓ | ✓ | ✓ |
+
+- **Separability:** all 7 flex/ext pairs cosine ≈ 0.00 (< 0.3). ✓
+- **Grading:** every agonist increases monotonically with level; **level 0 = all-zero**. ✓
+- **Saturation:** 0/70 cells pinned at 1.0 (< 5%). **Infeasible:** 0/70.
+- **Solver validated** (`validate_v3.py`, `diag_crosscheck.py`): `bio_bias_force`
+  matches MuJoCo `mj_inverse` exactly (Δ=0); the torque solve matches an independent
+  MuJoCo 3.2.6 + SciPy bounded-least-squares reference to `max|Δ| = 0.0013`.
 
 ## Files
-- `biomech_inverse.py` — minimal, correct ctypes binding (the shared
-  `bindings/python/biomech` is stale for ABI 0.4.0; see the module docstring).
-- `export_inverse_targets.py` — the exporter.
-- `eval_v2.py` — agonist-recruitment acceptance check (needs `mujoco`, `numpy`).
-- `diag_length.py` — flexion-direction verification via tendon shortening (needs
-  `mujoco`).
-- `diag_crosscheck.py` — C-ABI-vs-reference validation (needs `mujoco`, `scipy`).
+- `biomech_inverse.py` — ctypes binding (the shared `bindings/python/biomech` is stale for 0.5.0).
+- `export_inverse_targets.py` — the v3 exporter.
+- `eval_v3.py` — acceptance eval (prints the pass table).
+- `validate_v3.py` — ABI-0.5.0 solve validation vs MuJoCo.
+- `diag_length.py` — flexion-direction verification via tendon shortening.
+- `diag_crosscheck.py` — inverse-solver validation vs MuJoCo + SciPy.
 
-Diagnostics (`eval_v2`, `diag_*`) use dev-only `mujoco==3.2.6` + `numpy` + `scipy`;
-the exporter itself does not.
+Diagnostics use dev-only `mujoco==3.2.6` / `numpy` / `scipy`.

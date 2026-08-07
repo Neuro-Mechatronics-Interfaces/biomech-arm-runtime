@@ -278,6 +278,62 @@ class BiomechRuntime : AutoCloseable {
     }
 
     /**
+     * Torque-target static optimization (ABI minor 5). Places the model isometrically
+     * at [qpos] (qvel = qacc = 0) and returns the minimum-effort per-actuator
+     * activations whose active muscle force produces the generalized force [qfrc]
+     * (length `modelInfo.nv`). Gravity/passive are NOT added -- pass a zero-at-rest
+     * voluntary torque for a zero-at-rest activation (see [biasForce] to add a hold).
+     *
+     * @param qpos posture, length `modelInfo.nq`.
+     * @param qfrc target generalized force, length `modelInfo.nv`.
+     * @param activationWeights optional per-actuator cost (length `channelCount`);
+     *        null ⇒ uniform. Large weights steer force onto cheaper actuators (e.g.
+     *        weight intrinsic hand muscles high for a surface-EMG target).
+     * @param constrainedDofs optional per-DOF 0/1 mask (length `modelInfo.nv`); null ⇒
+     *        all DOFs constrained. A zero leaves that DOF free (its qfrc row is not
+     *        enforced) -- isolate a joint's actuation from proximal co-contraction.
+     * @return per-actuator activation, length `channelCount`.
+     * @throws BiomechException `INFEASIBLE` (best-effort still returned via the code)
+     *         / `INVALID_ARGUMENT`.
+     */
+    fun solveActivationForGeneralizedForce(
+        qpos: DoubleArray,
+        qfrc: DoubleArray,
+        activationWeights: FloatArray? = null,
+        constrainedDofs: BooleanArray? = null,
+    ): FloatArray = lock.write {
+        if (closed || handle == 0L) throw closedException()
+        require(qpos.size == modelInfo.nq) { "qpos length ${qpos.size} != nq ${modelInfo.nq}" }
+        require(qfrc.size == modelInfo.nv) { "qfrc length ${qfrc.size} != nv ${modelInfo.nv}" }
+        require(activationWeights == null || activationWeights.size == modelInfo.channelCount) {
+            "activationWeights length != channelCount ${modelInfo.channelCount}"
+        }
+        require(constrainedDofs == null || constrainedDofs.size == modelInfo.nv) {
+            "constrainedDofs length != nv ${modelInfo.nv}"
+        }
+        val w = activationWeights?.let { DoubleArray(it.size) { i -> it[i].toDouble() } }
+        val cd = constrainedDofs?.let { ByteArray(it.size) { i -> if (it[i]) 1 else 0 } }
+        val out = DoubleArray(modelInfo.channelCount)
+        val st = NativeBridge.solveActivationForGeneralizedForce(handle, qpos, qfrc, w, cd, out)
+        if (st != 0) throw BiomechException(st, "bio_solve_activation_for_generalized_force")
+        FloatArray(out.size) { out[it].toFloat() }
+    }
+
+    /**
+     * The gravity + passive (bias) generalized force that holds the model statically
+     * at [qpos] (ABI minor 5). Add it to a task torque to keep the limb held while
+     * producing that torque. Returns length `modelInfo.nv`.
+     */
+    fun biasForce(qpos: DoubleArray): DoubleArray = lock.write {
+        if (closed || handle == 0L) throw closedException()
+        require(qpos.size == modelInfo.nq) { "qpos length ${qpos.size} != nq ${modelInfo.nq}" }
+        val out = DoubleArray(modelInfo.nv)
+        val st = NativeBridge.biasForce(handle, qpos, out)
+        if (st != 0) throw BiomechException(st, "bio_bias_force")
+        out
+    }
+
+    /**
      * Poll implementation. The caller must hold either the read or the write lock;
      * a fresh snapshot is allocated per call for value-semantics safety. Site arrays
      * are already profile-filtered by the native side (no full 507-site copy).

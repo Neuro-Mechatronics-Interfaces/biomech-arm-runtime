@@ -166,6 +166,21 @@ BIOMECH_API int bio_inverse_activation_for_joints(BioHandle* h,
                                                 out_activation, nu);
 }
 
+BIOMECH_API int bio_solve_activation_for_generalized_force(
+    BioHandle* h, const double* qpos, uint32_t nq,
+    const double* qfrc, uint32_t nv, double* out_activation, uint32_t nu,
+    const double* activation_weights, const uint8_t* constrained_dofs) {
+    if (!h || !qpos || !qfrc || !out_activation) return BIO_ERR_INVALID_ARGUMENT;
+    return h->rt->solve_activation_for_generalized_force(qpos, nq, qfrc, nv, out_activation, nu,
+                                                         activation_weights, constrained_dofs);
+}
+
+BIOMECH_API int bio_bias_force(BioHandle* h, const double* qpos, uint32_t nq,
+                               double* out_qfrc, uint32_t nv) {
+    if (!h || !qpos || !out_qfrc) return BIO_ERR_INVALID_ARGUMENT;
+    return h->rt->bias_force(qpos, nq, out_qfrc, nv);
+}
+
 BIOMECH_API void bio_destroy(BioHandle* h) {
     delete h; // ~Runtime stops and joins the sim thread
 }

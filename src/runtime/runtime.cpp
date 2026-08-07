@@ -361,4 +361,19 @@ int Runtime::inverse_activation_for_joints(const uint32_t* joint_index, const do
                                                out_activation, nu);
 }
 
+int Runtime::solve_activation_for_generalized_force(const double* qpos, uint32_t nq,
+                                                    const double* qfrc, uint32_t nv,
+                                                    double* out_activation, uint32_t nu,
+                                                    const double* activation_weights,
+                                                    const uint8_t* constrained_dofs) {
+    std::lock_guard<std::mutex> lk(sim_mutex_);
+    return sim_->solve_activation_for_generalized_force(qpos, nq, qfrc, nv, out_activation, nu,
+                                                        activation_weights, constrained_dofs);
+}
+
+int Runtime::bias_force(const double* qpos, uint32_t nq, double* out_qfrc, uint32_t nv) {
+    std::lock_guard<std::mutex> lk(sim_mutex_);
+    return sim_->bias_force(qpos, nq, out_qfrc, nv);
+}
+
 } // namespace biomech::runtime

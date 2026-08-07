@@ -86,6 +86,20 @@ internal object NativeBridge {
         normalized: Boolean,
         outActivation: DoubleArray,
     ): Int
+
+    // Torque-target static optimization (ABI minor 5). activationWeights (length nu)
+    // and constrainedDofs (length nv of 0/1) are optional (null => uniform / all
+    // constrained). Fill outActivation (length nu); return raw BioStatus.
+    external fun solveActivationForGeneralizedForce(
+        handle: Long,
+        qpos: DoubleArray,
+        qfrc: DoubleArray,
+        activationWeights: DoubleArray?,
+        constrainedDofs: ByteArray?,
+        outActivation: DoubleArray,
+    ): Int
+
+    external fun biasForce(handle: Long, qpos: DoubleArray, outQfrc: DoubleArray): Int
     external fun reset(
         handle: Long,
         useKeyframe: Boolean,

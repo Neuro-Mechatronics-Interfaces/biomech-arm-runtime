@@ -500,6 +500,73 @@ Java_com_biomech_runtime_NativeBridge_inverseActivationForJoints(
     return status;
 }
 
+// -------- torque-target static optimization (ABI minor 5) ------------------
+// activationWeights (nullable, length nu) and constrainedDofs (nullable, length
+// nv of 0/1) are optional. Fills outActivation (length nu) and returns the raw
+// BioStatus (best-effort filled on BIO_ERR_INFEASIBLE), like the inverse solves.
+JNIEXPORT jint JNICALL
+Java_com_biomech_runtime_NativeBridge_solveActivationForGeneralizedForce(
+        JNIEnv* env, jobject, jlong handle, jdoubleArray qpos, jdoubleArray qfrc,
+        jdoubleArray activationWeights, jbyteArray constrainedDofs,
+        jdoubleArray outActivation) {
+    AndroidRuntime* rt = asRt(handle);
+    if (!rt || !qpos || !qfrc || !outActivation) return BIO_ERR_INVALID_ARGUMENT;
+
+    const jsize nq = env->GetArrayLength(qpos);
+    const jsize nv = env->GetArrayLength(qfrc);
+    const jsize nu = env->GetArrayLength(outActivation);
+    if (activationWeights && env->GetArrayLength(activationWeights) != nu)
+        return BIO_ERR_INVALID_ARGUMENT;
+    if (constrainedDofs && env->GetArrayLength(constrainedDofs) != nv)
+        return BIO_ERR_INVALID_ARGUMENT;
+
+    std::vector<double> qp(static_cast<size_t>(nq));
+    env->GetDoubleArrayRegion(qpos, 0, nq, qp.data());
+    std::vector<double> qf(static_cast<size_t>(nv));
+    env->GetDoubleArrayRegion(qfrc, 0, nv, qf.data());
+
+    std::vector<double> w;
+    const double* wp = nullptr;
+    if (activationWeights) {
+        w.resize(static_cast<size_t>(nu));
+        env->GetDoubleArrayRegion(activationWeights, 0, nu, w.data());
+        wp = w.data();
+    }
+    std::vector<uint8_t> cd;
+    const uint8_t* cdp = nullptr;
+    if (constrainedDofs) {
+        std::vector<jbyte> tmp(static_cast<size_t>(nv));
+        env->GetByteArrayRegion(constrainedDofs, 0, nv, tmp.data());
+        cd.resize(static_cast<size_t>(nv));
+        for (jsize i = 0; i < nv; ++i) cd[i] = static_cast<uint8_t>(tmp[i]);
+        cdp = cd.data();
+    }
+
+    std::vector<double> out(static_cast<size_t>(nu), 0.0);
+    int status = bio_solve_activation_for_generalized_force(
+        rt->h, qp.data(), static_cast<uint32_t>(nq), qf.data(),
+        static_cast<uint32_t>(nv), out.data(), static_cast<uint32_t>(nu), wp, cdp);
+    if (status == BIO_OK || status == BIO_ERR_INFEASIBLE)
+        env->SetDoubleArrayRegion(outActivation, 0, nu, out.data());
+    return status;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_biomech_runtime_NativeBridge_biasForce(
+        JNIEnv* env, jobject, jlong handle, jdoubleArray qpos, jdoubleArray outQfrc) {
+    AndroidRuntime* rt = asRt(handle);
+    if (!rt || !qpos || !outQfrc) return BIO_ERR_INVALID_ARGUMENT;
+    const jsize nq = env->GetArrayLength(qpos);
+    const jsize nv = env->GetArrayLength(outQfrc);
+    std::vector<double> qp(static_cast<size_t>(nq));
+    env->GetDoubleArrayRegion(qpos, 0, nq, qp.data());
+    std::vector<double> out(static_cast<size_t>(nv), 0.0);
+    int status = bio_bias_force(rt->h, qp.data(), static_cast<uint32_t>(nq), out.data(),
+                                static_cast<uint32_t>(nv));
+    if (status == BIO_OK) env->SetDoubleArrayRegion(outQfrc, 0, nv, out.data());
+    return status;
+}
+
 JNIEXPORT jint JNICALL
 Java_com_biomech_runtime_NativeBridge_reset(
         JNIEnv*, jobject, jlong handle, jboolean useKeyframe, jint keyframeIndex,
