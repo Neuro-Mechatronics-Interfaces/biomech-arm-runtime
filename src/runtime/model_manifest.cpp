@@ -309,6 +309,8 @@ std::string build_model_manifest_json(const mjModel* m, const ModelManifestOptio
                 ++nspindle;
         field(j, first, "afferent_ia", nspindle, "imp_per_s", "muscle",
               "group-Ia spindle firing rate per spindle muscle; NaN if fusimotor off");
+        field(j, first, "body_pose", 7L * m->nbody, "m_and_unit_quat", "world",
+              "per body: px,py,pz,qw,qx,qy,qz (index-aligned to the bodies list)");
     }
     j << "\n  ]\n";
 

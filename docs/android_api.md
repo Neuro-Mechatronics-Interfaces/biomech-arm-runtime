@@ -49,15 +49,17 @@ rt.close()
 
 ```
 modelId, packageHash, mujocoVersion
-nq, nv, nu, na, nsite, ntendon
+nq, nv, nu, na, nsite, ntendon, nbody
 modelTimestepS, activationIntervalS, substepsPerFrame
 nspindle, fusimotorMode                             // afferent block (ABI minor 3)
 channels: List<ActivationChannel>   // index, name, minimum, maximum, isMuscle, hasActivation
 joints: List<JointInfo>             // index, name, type, qposAdr, dofAdr, limited, range[2] (ABI minor 4)
+bodies: List<BodyInfo>              // index, name, parent (ABI minor 6); aligned to bodyPose
 channelCount, channelNames, channelRanges
 outputProfiles: List<String>
 channelIndex(name): Int
 jointIndex(name): Int               // MuJoCo joint id for a manifest joint name, or -1
+bodyIndex(name): Int                // MuJoCo body id for a manifest body name, or -1
 ```
 
 `channels` order **is** the activation vector order: `activation[i]` drives
@@ -81,11 +83,16 @@ droppedInputCount, outputOverrunCount, deadlineMissCount, numericalWarningCount,
 writtenSiteCount,
 qpos, qvel, ctrl, act, actuatorForce, qfrcActuator, tenLength, tenVelocity,
 sitePose (7/site), siteVel (6/site), contactForce (3/site)
+afferentIa (1/spindle muscle, ABI minor 3)
+bodyPose (7/body, world; ABI minor 6) — aligned to modelInfo.bodies
 hasNonFiniteState(): Boolean
 ```
 
 Site arrays are already profile-filtered. Units/frames follow
-[docs/state_fields.md](state_fields.md).
+[docs/state_fields.md](state_fields.md). `bodyPose` (px,py,pz, qw,qx,qy,qz per body,
+world frame) composes with `BiomechRuntime.meshGeometry()` — one `MeshGeom`
+(bodyIndex, localPos, localQuatWxyz, vertices, indices) per render mesh geom,
+resolved once at load — to draw per-bone meshes skinned to the live pose (ABI minor 6).
 
 ## State-transfer contract (JNI)
 
@@ -101,12 +108,15 @@ slots (must match `HeaderSlot` in `biomech_jni.cpp`):
 3 appliedWallNs    8 droppedInputCount   13 writtenSiteCount
 4 simTimeNs        9 outputOverrunCount   14 simTimeS bits
                                           15 afferentCount (ABI minor 3)
+                                          16 bodyPoseCount (ABI minor 6)
 ```
 
 `pollInto` also fills an `afferentIa` `DoubleArray` (one Ia rate per spindle
-muscle, `NaN` if the fusimotor mode is off); slot 15 is how many were written.
-Extrinsic-force / afferent control uses `setMocapPose` / `setBodyWrench` /
-`setGravity` / `submitFusimotor` on `BiomechRuntime` (ABI minor 3).
+muscle, `NaN` if the fusimotor mode is off; slot 15 is how many were written) and a
+`bodyPose` `DoubleArray` (7 doubles per body, world frame; slot 16 is how many were
+written). Extrinsic-force / afferent control uses `setMocapPose` / `setBodyWrench` /
+`setGravity` / `submitFusimotor` on `BiomechRuntime` (ABI minor 3). Render mesh
+geometry uses `meshGeometry()` (ABI minor 6), resolved once and cached.
 
 ## Errors
 

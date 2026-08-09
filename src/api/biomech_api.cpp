@@ -181,6 +181,11 @@ BIOMECH_API int bio_bias_force(BioHandle* h, const double* qpos, uint32_t nq,
     return h->rt->bias_force(qpos, nq, out_qfrc, nv);
 }
 
+BIOMECH_API int bio_get_mesh_geometry(BioHandle* h, BioMeshGeometry* out) {
+    if (!h || !out) return BIO_ERR_INVALID_ARGUMENT;
+    return h->rt->mesh_geometry(*out);
+}
+
 BIOMECH_API void bio_destroy(BioHandle* h) {
     delete h; // ~Runtime stops and joins the sim thread
 }

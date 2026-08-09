@@ -220,10 +220,17 @@ int Runtime::poll_state(BioStateFrame& out) {
 
     // ABI minor 3 (appended, size-gated): only touch afferent_ia when the caller's
     // struct is large enough to hold it, so a pre-0.3 caller with a smaller
-    // BioStateFrame is never written past its end. afferent_ia_count is the last
-    // field, so the required size is exactly sizeof(BioStateFrame).
+    // BioStateFrame is never written past its end. Each appended field is guarded
+    // independently on the offset of its own count member.
     if (out.struct_size >= offsetof(BioStateFrame, afferent_ia_count) + sizeof(uint32_t)) {
         set(s.afferent_ia.data(), s.afferent_ia.size(), out.afferent_ia, out.afferent_ia_count);
+    }
+
+    // ABI minor 6 (appended, size-gated): per-body world pose. body_pose_count is
+    // the last field, so a caller compiled against ABI minor <= 5 passes the smaller
+    // sizeof and this write is skipped entirely.
+    if (out.struct_size >= offsetof(BioStateFrame, body_pose_count) + sizeof(uint32_t)) {
+        set(s.body_pose.data(), s.body_pose.size(), out.body_pose, out.body_pose_count);
     }
 
     return BIO_OK;
@@ -374,6 +381,53 @@ int Runtime::solve_activation_for_generalized_force(const double* qpos, uint32_t
 int Runtime::bias_force(const double* qpos, uint32_t nq, double* out_qfrc, uint32_t nv) {
     std::lock_guard<std::mutex> lk(sim_mutex_);
     return sim_->bias_force(qpos, nq, out_qfrc, nv);
+}
+
+void Runtime::build_mesh_geometry_locked() {
+    const mjModel* m = model_->handle();
+    mesh_geoms_.clear();
+    // One entry per render geom of type mesh. All pointers borrow mjModel storage,
+    // which is immutable after compile and outlives the handle. mesh_face indices
+    // are already mesh-local (0-based within the mesh's own vertex block), so they
+    // index directly into the per-geom `vertices` slice with no global offset.
+    for (int i = 0; i < m->ngeom; ++i) {
+        if (m->geom_type[i] != mjGEOM_MESH) continue;
+        const int dataid = m->geom_dataid[i];
+        if (dataid < 0) continue; // defensive: a mesh geom always has a mesh dataid
+
+        BioMeshGeom g{};
+        g.body_index = static_cast<uint32_t>(m->geom_bodyid[i]);
+        g.geom_index = static_cast<uint32_t>(i);
+        g.local_pos[0] = m->geom_pos[3 * i + 0];
+        g.local_pos[1] = m->geom_pos[3 * i + 1];
+        g.local_pos[2] = m->geom_pos[3 * i + 2];
+        g.local_quat[0] = m->geom_quat[4 * i + 0];
+        g.local_quat[1] = m->geom_quat[4 * i + 1];
+        g.local_quat[2] = m->geom_quat[4 * i + 2];
+        g.local_quat[3] = m->geom_quat[4 * i + 3];
+
+        const int vadr = m->mesh_vertadr[dataid];
+        const int vnum = m->mesh_vertnum[dataid];
+        const int fadr = m->mesh_faceadr[dataid];
+        const int fnum = m->mesh_facenum[dataid];
+        g.vertices = m->mesh_vert + static_cast<size_t>(vadr) * 3;
+        g.vertex_count = static_cast<uint32_t>(vnum);
+        g.indices = m->mesh_face + static_cast<size_t>(fadr) * 3;
+        g.triangle_count = static_cast<uint32_t>(fnum);
+
+        mesh_geoms_.push_back(g);
+    }
+    mesh_geoms_built_ = true;
+}
+
+int Runtime::mesh_geometry(BioMeshGeometry& out) {
+    if (out.struct_size < sizeof(BioMeshGeometry)) return BIO_ERR_INVALID_ARGUMENT;
+    // One-shot at load; take the sim mutex so the (immutable) build races nothing.
+    std::lock_guard<std::mutex> lk(sim_mutex_);
+    if (!mesh_geoms_built_) build_mesh_geometry_locked();
+    out.geom_count = static_cast<uint32_t>(mesh_geoms_.size());
+    out.geoms = mesh_geoms_.empty() ? nullptr : mesh_geoms_.data();
+    return BIO_OK;
 }
 
 } // namespace biomech::runtime

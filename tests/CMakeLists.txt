@@ -94,11 +94,20 @@ if(EXISTS ${_elbow_xml} AND BIOMECH_BUILD_APPS AND NOT BIOMECH_TRANSPORT_TESTS_O
     set_tests_properties(replay_lockstep_myoElbow PROPERTIES DEPENDS replay_record_myoElbow)
 endif()
 
+# Per-body world poses + render mesh geometry export (ABI minor 6). Exercises the
+# full C ABI (bio_poll_state.body_pose + bio_get_mesh_geometry) against a real
+# packaged model with per-bone meshes. Conditional on the myoHand package (packages
+# are gitignored / regenerated) and a non-transport-only build with the library.
+set(_hand_xml ${CMAKE_SOURCE_DIR}/models/packaged/myoHand/model/model.xml)
+if(EXISTS ${_hand_xml} AND NOT BIOMECH_TRANSPORT_TESTS_ONLY)
+    add_executable(test_mesh_and_body_pose api/test_mesh_and_body_pose.cpp)
+    target_include_directories(test_mesh_and_body_pose PRIVATE
+        ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/include)
+    target_link_libraries(test_mesh_and_body_pose PRIVATE biomech::biomech)
+    biomech_copy_mujoco_runtime(test_mesh_and_body_pose)
+    add_test(NAME mesh_and_body_pose COMMAND test_mesh_and_body_pose ${_hand_xml})
+endif()
+
 # Additional test groups (api/physics/performance/replay) that exercise the full
 # runtime require a packaged model and the biomech library; they are added here
-# as they come online. Example scaffold (disabled until a model is packaged):
-#
-#   add_executable(test_api api/test_lifecycle.cpp)
-#   target_link_libraries(test_api PRIVATE biomech::biomech)
-#   biomech_copy_mujoco_runtime(test_api)
-#   add_test(NAME api COMMAND test_api ${CMAKE_SOURCE_DIR}/models/packaged/myoElbow/model.xml)
+# as they come online.

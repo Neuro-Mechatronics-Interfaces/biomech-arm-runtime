@@ -44,6 +44,23 @@ data class JointInfo(
 }
 
 /**
+ * One MuJoCo body, from the manifest `bodies` list (ABI minor 6 surface). The
+ * index is index-aligned to [BiomechState.bodyPose] (7 doubles per body); body 0
+ * is the world body.
+ *
+ * @param index MuJoCo body id — the value to pass in `bodyIndex` to
+ *        [BiomechRuntime.setBodyWrench], and the index into `bodyPose` / the
+ *        `bodyIndex` of a [MeshGeom].
+ * @param name stable body name from the MJCF.
+ * @param parent parent body id (`body_parentid`; 0 for children of world).
+ */
+data class BodyInfo(
+    val index: Int,
+    val name: String,
+    val parent: Int,
+)
+
+/**
  * Immutable description of a loaded model, assembled from the runtime manifest
  * (authoritative counts + channels, produced by `bio_get_manifest`) and the
  * package manifest (model id, package hash, output-profile names).
@@ -62,6 +79,7 @@ data class ModelInfo(
     val nsite: Int,
     val ntendon: Int,
     val nspindle: Int,
+    val nbody: Int,
     val fusimotorMode: Int,
     val modelTimestepS: Double,
     val activationIntervalS: Double,
@@ -70,6 +88,8 @@ data class ModelInfo(
     val outputProfiles: List<String>,
     /** Model joints (manifest `joints` list), for building inverse-activation targets. */
     val joints: List<JointInfo> = emptyList(),
+    /** Model bodies (manifest `bodies` list); index-aligned to [BiomechState.bodyPose]. */
+    val bodies: List<BodyInfo> = emptyList(),
 ) {
     val channelCount: Int get() = channels.size
     val channelNames: List<String> get() = channels.map { it.name }
@@ -84,4 +104,7 @@ data class ModelInfo(
      * in the `jointIndex` array to [BiomechRuntime.inverseActivationForJoints].
      */
     fun jointIndex(name: String): Int = joints.firstOrNull { it.name == name }?.index ?: -1
+
+    /** MuJoCo body id for a manifest body name, or -1 if absent. */
+    fun bodyIndex(name: String): Int = bodies.firstOrNull { it.name == name }?.index ?: -1
 }

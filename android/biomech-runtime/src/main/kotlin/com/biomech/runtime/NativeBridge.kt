@@ -58,7 +58,15 @@ internal object NativeBridge {
         siteVel: DoubleArray,
         contactForce: DoubleArray,
         afferentIa: DoubleArray,
+        bodyPose: DoubleArray,
     ): Int
+
+    // Render mesh geometry (ABI minor 6), resolved once at load. meshGeomInfo fills
+    // meta=[bodyIndex, vertexCount, triangleCount] and xform=[pos x3, quatWxyz x4];
+    // meshGeomData fills vertices (3*vertexCount) and indices (3*triangleCount).
+    external fun meshGeomCount(handle: Long): Int
+    external fun meshGeomInfo(handle: Long, index: Int, meta: IntArray, xform: DoubleArray): Int
+    external fun meshGeomData(handle: Long, index: Int, vertices: FloatArray, indices: IntArray): Int
 
     external fun stepFrame(handle: Long, frames: Int): Int
 

@@ -46,6 +46,10 @@ class BiomechRuntime : AutoCloseable {
     private val header = LongArray(HEADER_SLOTS)
     private var siteScratch = DoubleArray(0)   // nsite*7, sized at load
 
+    // Render mesh geometry (ABI minor 6), resolved once on first meshGeometry()
+    // call and cached (the underlying model is immutable).
+    @Volatile private var meshGeomCache: List<MeshGeom>? = null
+
     val isLoaded: Boolean get() = handle != 0L && !closed
 
     // -------------------------------------------------------------------------
@@ -347,14 +351,16 @@ class BiomechRuntime : AutoCloseable {
         val siteVel = DoubleArray(siteScratch.size / 7 * 6)
         val contact = DoubleArray(siteScratch.size / 7 * 3)
         val afferentIa = DoubleArray(info.nspindle)
+        val bodyPose = DoubleArray(info.nbody * 7)
         val status = NativeBridge.pollInto(
             handle, profile, header, qpos, qvel, ctrl, act, actuatorForce, qfrcActuator,
-            tenLength, tenVelocity, siteScratch, siteVel, contact, afferentIa,
+            tenLength, tenVelocity, siteScratch, siteVel, contact, afferentIa, bodyPose,
         )
         if (status == BiomechException.Codes.NO_STATE) return null
         if (status != 0) throw BiomechException(status, "bio_poll_state")
         val nSites = header[H_WRITTEN_SITE_COUNT].toInt()
         val nAfferent = header[H_AFFERENT_COUNT].toInt()
+        val nBodyPose = header[H_BODY_POSE_COUNT].toInt()
         return BiomechState(
             flags = header[H_FLAGS].toInt(),
             appliedSequence = header[H_APPLIED_SEQUENCE],
@@ -377,7 +383,55 @@ class BiomechRuntime : AutoCloseable {
             siteVel = siteVel.copyOf(nSites * 6),
             contactForce = contact.copyOf(nSites * 3),
             afferentIa = afferentIa.copyOf(nAfferent),
+            bodyPose = if (nBodyPose == bodyPose.size) bodyPose else bodyPose.copyOf(nBodyPose),
         )
+    }
+
+    // -------------------------------------------------------------------------
+    // Render mesh geometry (ABI minor 6)
+    // -------------------------------------------------------------------------
+    /**
+     * The packaged per-bone render meshes, resolved from the compiled model once and
+     * cached. One [MeshGeom] per render geom of type mesh, each with its owning body
+     * index, its mesh→body local transform, and mesh-local vertices + triangle
+     * indices. Compose per frame with [BiomechState.bodyPose] to skin the meshes to
+     * the live pose:
+     * ```
+     * world = bodyPose[bodyIndex] ∘ localXform ∘ vertex
+     * ```
+     * A model with no render meshes returns an empty list. Safe to call repeatedly;
+     * the first call resolves and every later call returns the cached list.
+     */
+    fun meshGeometry(): List<MeshGeom> {
+        meshGeomCache?.let { return it }
+        return lock.write {
+            if (closed || handle == 0L) throw closedException()
+            meshGeomCache ?: run {
+                val count = NativeBridge.meshGeomCount(handle)
+                val meta = IntArray(3)
+                val xform = DoubleArray(7)
+                val list = ArrayList<MeshGeom>(if (count > 0) count else 0)
+                for (i in 0 until count) {
+                    val st = NativeBridge.meshGeomInfo(handle, i, meta, xform)
+                    if (st != 0) throw BiomechException(st, "meshGeomInfo[$i]")
+                    val bodyIndex = meta[0]
+                    val vertexCount = meta[1]
+                    val triangleCount = meta[2]
+                    val vertices = FloatArray(vertexCount * 3)
+                    val indices = IntArray(triangleCount * 3)
+                    val sd = NativeBridge.meshGeomData(handle, i, vertices, indices)
+                    if (sd != 0) throw BiomechException(sd, "meshGeomData[$i]")
+                    list += MeshGeom(
+                        bodyIndex = bodyIndex,
+                        localPos = doubleArrayOf(xform[0], xform[1], xform[2]),
+                        localQuatWxyz = doubleArrayOf(xform[3], xform[4], xform[5], xform[6]),
+                        vertices = vertices,
+                        indices = indices,
+                    )
+                }
+                list.also { meshGeomCache = it }
+            }
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -466,6 +520,7 @@ class BiomechRuntime : AutoCloseable {
         private const val H_WRITTEN_SITE_COUNT = 13
         private const val H_SIM_TIME_S_BITS = 14
         private const val H_AFFERENT_COUNT = 15
-        private const val HEADER_SLOTS = 16
+        private const val H_BODY_POSE_COUNT = 16
+        private const val HEADER_SLOTS = 17
     }
 }

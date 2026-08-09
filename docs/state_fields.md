@@ -25,6 +25,7 @@ anything you need to retain.
 | `contact_force` | `3 · nsite` | N | world | Per site: net contact force `fx,fy,fz` on the site's body. First-pass summary (see below). |
 | `sensordata` | `nsensordata` | sensor-dependent | sensor | Raw `mjData.sensordata` passthrough; interpret via the model's sensor definitions. |
 | `afferent_ia` | `nspindle` | imp/s | muscle | Group-Ia (muscle-spindle) firing rate, one per spindle muscle. `NaN` where the fusimotor mode is off. Appended in ABI minor 3 (size-gated on `struct_size`). See below. |
+| `body_pose` | `7 · nbody` | m and unit quaternion | world | Per body: `px,py,pz, qw,qx,qy,qz`. Same `(w,x,y,z)` quaternion and world frame as `site_pose`. Index-aligned to the manifest `bodies` list (body 0 = world). From `mjData.xpos`/`xquat`. Appended in ABI minor 6 (size-gated on `struct_size`). See below. |
 
 ## Muscle-spindle afferents (ABI minor 3)
 
@@ -46,6 +47,39 @@ block is **gated** on `BioConfig.fusimotor_mode` (`BioFusimotorMode`):
 in mm, velocity in mm/s; `l_ref` = resting fascicle length so the length term is
 zero at rest). They do **not** transfer unchanged to arm muscles — recalibrate per
 muscle or renormalize to `L/L0`.
+
+## Per-body world poses & mesh geometry (ABI minor 6)
+
+`body_pose` is the world pose of every MuJoCo body, 7 doubles each
+(`px,py,pz, qw,qx,qy,qz`) copied straight from `mjData.xpos`/`mjData.xquat`
+(`xquat` is already `w,x,y,z`). It uses the **same** world frame and quaternion
+convention as `site_pose`, so a consumer's existing world→screen projection
+applies unchanged. The array is index-aligned to the manifest `bodies` list;
+body 0 is the world body (identity at the origin). The field is appended and
+**size-gated** on `struct_size`: a caller compiled against ABI minor ≤ 5 passes
+the smaller `sizeof(BioStateFrame)` and never sees it.
+
+To draw packaged per-bone meshes skinned to the live pose, combine `body_pose`
+with the one-shot **`bio_get_mesh_geometry`** export. The mesh↔body binding and
+each mesh's local (mesh→body) frame live in the compiled `mjModel`, not reliably
+in `model.xml`, so they are exported from the runtime rather than re-parsed
+downstream. `bio_get_mesh_geometry` returns one `BioMeshGeom` per render geom of
+type mesh (`geom_type[i] == mjGEOM_MESH`):
+
+- `body_index` — owning MuJoCo body id (`geom_bodyid`); index into `body_pose`.
+- `local_pos` / `local_quat` — the geom frame relative to its body
+  (`geom_pos`/`geom_quat`; quaternion `w,x,y,z`).
+- `vertices` — mesh-local `xyz` triples (`mesh_vert` sliced by `mesh_vertadr`/`mesh_vertnum`).
+- `indices` — triangle vertex indices, **0-based within this geom's own
+  `vertices`** (exactly as MuJoCo stores `mesh_face`; no global offset).
+
+It is a **load-time one-shot** (resolved once and cached in the handle); all
+pointers borrow immutable `mjModel` storage and stay valid until `bio_destroy`.
+Compose per frame:
+
+```
+world_vertex = body_pose[body_index] ∘ {local_pos, local_quat} ∘ vertex
+```
 
 ## Extrinsic forces / resting surfaces (ABI minor 3)
 

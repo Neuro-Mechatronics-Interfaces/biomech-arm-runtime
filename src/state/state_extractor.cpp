@@ -32,6 +32,25 @@ void extract(const mjModel* m, const mjData* d, const std::vector<int>& site_ids
     if (!out.sensordata.empty())
         std::memcpy(out.sensordata.data(), d->sensordata, out.sensordata.size() * sizeof(double));
 
+    // --- Per-body world poses (ABI minor 6) -------------------------------
+    // 7 doubles per body: px,py,pz, qw,qx,qy,qz. mjData.xquat is already (w,x,y,z),
+    // the SAME convention as site_pose, so this is a straight copy body body. Body 0
+    // is the world body (identity at the origin). out.body_pose is empty for a caller
+    // that never sizes it, so the copy is skipped.
+    if (!out.body_pose.empty()) {
+        const size_t nbody = out.body_pose.size() / 7;
+        for (size_t b = 0; b < nbody; ++b) {
+            double* bp = &out.body_pose[7 * b];
+            bp[0] = d->xpos[3 * b + 0];
+            bp[1] = d->xpos[3 * b + 1];
+            bp[2] = d->xpos[3 * b + 2];
+            bp[3] = d->xquat[4 * b + 0];
+            bp[4] = d->xquat[4 * b + 1];
+            bp[5] = d->xquat[4 * b + 2];
+            bp[6] = d->xquat[4 * b + 3];
+        }
+    }
+
     // --- Selected site poses and velocities -------------------------------
     for (size_t k = 0; k < site_ids.size(); ++k) {
         const int sid = site_ids[k];

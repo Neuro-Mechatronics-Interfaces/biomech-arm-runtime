@@ -46,7 +46,7 @@ extern "C" {
  * Versioning
  * -------------------------------------------------------------------------- */
 #define BIOMECH_ABI_VERSION_MAJOR 0
-#define BIOMECH_ABI_VERSION_MINOR 5
+#define BIOMECH_ABI_VERSION_MINOR 6
 #define BIOMECH_ABI_VERSION_PATCH 0
 
 /* Returns the ABI version the loaded library was built with, packed as
@@ -277,6 +277,19 @@ typedef struct BioStateFrame {
      * only when the caller's struct_size is large enough to hold them; a caller
      * compiled against ABI minor <= 2 (smaller struct) never sees them. */
     const double* afferent_ia;      uint32_t afferent_ia_count;
+
+    /* ---- ABI minor 6 (appended; size-gated on struct_size) -----------------
+     * Per-MuJoCo-body world pose: 7 doubles per body (px,py,pz, qw,qx,qy,qz),
+     * WORLD frame -- the SAME convention and world frame already used by
+     * site_pose, so a consumer can reuse its existing world->screen projection.
+     * Populated from mjData.xpos and mjData.xquat (xquat is already wxyz). Body 0
+     * is the world body (identity pose at the origin). The body list (index/name)
+     * is published in the manifest "bodies" section; this array is index-aligned
+     * to it. Compose with bio_get_mesh_geometry's per-geom local transform to pose
+     * packaged per-bone meshes to the live pose. Written only when the caller's
+     * struct_size is large enough to hold it; a caller compiled against ABI minor
+     * <= 5 (smaller struct) never sees it. */
+    const double* body_pose;        uint32_t body_pose_count;   /* = 7 * nbody */
 } BioStateFrame;
 
 typedef enum BioStateFlags {
@@ -549,6 +562,50 @@ BIOMECH_API int bio_solve_activation_for_generalized_force(
  * BIO_ERR_INVALID_ARGUMENT. */
 BIOMECH_API int bio_bias_force(BioHandle* h, const double* qpos, uint32_t nq,
                                double* out_qfrc, uint32_t nv);
+
+/* --------------------------------------------------------------------------
+ * Render mesh geometry export (ABI minor 6).
+ *
+ * The mesh<->body binding and each mesh's local (mesh->body) frame live in the
+ * compiled mjModel, NOT reliably in the packaged model.xml, so they are exported
+ * from the runtime rather than re-parsed downstream. This is a LOAD-TIME ONE-SHOT
+ * (not a hot path): call once after bio_create, cache the result, and combine it
+ * per frame with body_pose to pose per-bone meshes:
+ *
+ *     world_vertex = body_pose[body_index] o {local_pos, local_quat} o vertex
+ *
+ * One BioMeshGeom is produced per RENDER geom of type mesh (mjModel.geom_type[i]
+ * == mjGEOM_MESH). All pointers BORROW immutable mjModel storage owned by the
+ * handle and stay valid until bio_destroy; copy anything you need past that.
+ *
+ * Vertices are mesh-local xyz triples. Triangle indices are 0-based WITHIN this
+ * geom's own `vertices` block (mesh-local, exactly as MuJoCo stores mesh_face),
+ * so index k addresses vertices[3*k .. 3*k+2] directly -- no global offset. */
+typedef struct BioMeshGeom {
+    uint32_t       body_index;   /* owning MuJoCo body id (mjModel.geom_bodyid)  */
+    uint32_t       geom_index;   /* the source geom id (mjModel geom order)      */
+    double         local_pos[3]; /* geom frame position rel. to its body         */
+    double         local_quat[4];/* geom frame orientation (w,x,y,z) rel. to body*/
+    const float*   vertices;     /* 3 * vertex_count floats, mesh-local xyz      */
+    uint32_t       vertex_count; /* vertices (each 3 floats)                     */
+    const int32_t* indices;      /* 3 * triangle_count ints, local vertex ids    */
+    uint32_t       triangle_count;/* triangles (each 3 ints)                     */
+} BioMeshGeom;
+
+/* Out-parameter for bio_get_mesh_geometry. Set struct_size to sizeof before the
+ * call. `geoms` borrows internal storage valid until bio_destroy. */
+typedef struct BioMeshGeometry {
+    uint32_t           struct_size; /* set by caller to sizeof(BioMeshGeometry)  */
+    uint32_t           geom_count;  /* number of render mesh geoms               */
+    const BioMeshGeom* geoms;       /* geom_count entries; borrows handle storage*/
+} BioMeshGeometry;
+
+/* Fill *out with the render mesh geometry (see BioMeshGeometry). Resolved once and
+ * cached inside the handle; safe to call repeatedly. Returns BIO_OK, or
+ * BIO_ERR_INVALID_ARGUMENT for a bad handle/pointer or a struct_size too small to
+ * hold BioMeshGeometry. A model with no render mesh geoms yields geom_count 0 and
+ * a NULL geoms pointer, still returning BIO_OK. */
+BIOMECH_API int bio_get_mesh_geometry(BioHandle* h, BioMeshGeometry* out);
 
 /* Stop the simulation thread (if any), free mjData/mjModel, and destroy the
  * handle. Safe to call with NULL. */

@@ -30,6 +30,7 @@ struct Dims {
     uint32_t nsite = 0;   // selected sites for pose/vel/contact
     uint32_t nsensordata = 0;
     uint32_t nspindle = 0; // muscle-spindle afferent channels (<= nu)
+    uint32_t nbody = 0;    // MuJoCo bodies (body_pose, 7 each; body 0 == world)
     bool emit_qacc = false;
 };
 
@@ -60,6 +61,7 @@ struct StateSnapshot {
     std::vector<double> contact_force; // 3 * nsite (fx,fy,fz), world frame
     std::vector<double> sensordata;
     std::vector<double> afferent_ia;   // nspindle group-Ia rates (imp/s), NaN if off
+    std::vector<double> body_pose;     // 7 * nbody (px,py,pz, qw,qx,qy,qz), world
 
     void allocate(const Dims& d) {
         qpos.assign(d.nq, 0.0);
@@ -76,6 +78,7 @@ struct StateSnapshot {
         contact_force.assign(3u * d.nsite, 0.0);
         sensordata.assign(d.nsensordata, 0.0);
         afferent_ia.assign(d.nspindle, 0.0);
+        body_pose.assign(7u * d.nbody, 0.0);
     }
 };
 

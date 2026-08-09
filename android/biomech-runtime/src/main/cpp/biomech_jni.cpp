@@ -62,7 +62,8 @@ enum HeaderSlot {
     H_WRITTEN_SITE_COUNT,
     H_SIM_TIME_S_BITS,   // Double.doubleToRawLongBits(sim_time_s)
     H_AFFERENT_COUNT,    // number of afferent_ia values written (ABI minor 3)
-    H_COUNT              // = 16; Kotlin allocates >= this
+    H_BODY_POSE_COUNT,   // number of body_pose values written (7*nbody, ABI minor 6)
+    H_COUNT              // = 17; Kotlin allocates >= this
 };
 
 // Per-runtime wrapper: owns the BioHandle plus everything resolved once at load.
@@ -76,6 +77,11 @@ struct AndroidRuntime {
     std::vector<OutputProfileSpec> profile_specs;
     std::map<std::string, ResolvedProfile> resolved;  // cache by profile name
     uint32_t nsite = 0;
+
+    // Render mesh geometry (ABI minor 6), resolved once and cached. The geoms
+    // pointer borrows handle-owned storage valid until bio_destroy.
+    BioMeshGeometry mesh_geom{};
+    bool mesh_geom_ready = false;
 
     // Recording state.
     std::unique_ptr<biomech::replay::RecordingWriter> writer;
@@ -108,6 +114,21 @@ std::string jstr(JNIEnv* env, jstring s) {
 }
 
 AndroidRuntime* asRt(jlong handle) { return reinterpret_cast<AndroidRuntime*>(handle); }
+
+// Resolve (once) and return the render mesh geometry. bio_get_mesh_geometry caches
+// inside the native handle and borrows immutable mjModel storage, so a NULL geoms
+// with geom_count 0 (a model with no render meshes) is a valid, cached result.
+const BioMeshGeometry& ensureMeshGeom(AndroidRuntime* rt) {
+    if (!rt->mesh_geom_ready) {
+        rt->mesh_geom.struct_size = sizeof(BioMeshGeometry);
+        if (bio_get_mesh_geometry(rt->h, &rt->mesh_geom) != BIO_OK) {
+            rt->mesh_geom.geom_count = 0;
+            rt->mesh_geom.geoms = nullptr;
+        }
+        rt->mesh_geom_ready = true;
+    }
+    return rt->mesh_geom;
+}
 
 // Resolve (and cache) a profile by name. An unknown/empty name falls back to a
 // synthetic profile covering ALL sites so poll always works even before packages
@@ -297,7 +318,8 @@ Java_com_biomech_runtime_NativeBridge_pollInto(
         jlongArray header, jdoubleArray qpos, jdoubleArray qvel, jfloatArray ctrl,
         jdoubleArray act, jdoubleArray actuatorForce, jdoubleArray qfrcActuator,
         jdoubleArray tenLength, jdoubleArray tenVelocity, jdoubleArray sitePose,
-        jdoubleArray siteVel, jdoubleArray contactForce, jdoubleArray afferentIa) {
+        jdoubleArray siteVel, jdoubleArray contactForce, jdoubleArray afferentIa,
+        jdoubleArray bodyPose) {
     AndroidRuntime* rt = asRt(handle);
     if (!rt || !header) return BIO_ERR_INVALID_ARGUMENT;
 
@@ -337,6 +359,10 @@ Java_com_biomech_runtime_NativeBridge_pollInto(
     // fusimotor mode is off. Small dense array, always copied.
     setDoubles(env, afferentIa, sf.afferent_ia, sf.afferent_ia_count);
     hbuf[H_AFFERENT_COUNT] = static_cast<jlong>(sf.afferent_ia_count);
+    // Per-body world poses (ABI minor 6): 7 doubles per body, world frame. Small
+    // dense array (7*nbody), always copied like afferentIa.
+    setDoubles(env, bodyPose, sf.body_pose, sf.body_pose_count);
+    hbuf[H_BODY_POSE_COUNT] = static_cast<jlong>(sf.body_pose_count);
 
     // Site blocks: filtered to the requested output profile (avoids the full copy).
     const ResolvedProfile& p = resolveProfile(rt, jstr(env, profile));
@@ -362,6 +388,64 @@ Java_com_biomech_runtime_NativeBridge_pollInto(
 
     jsize hcap = env->GetArrayLength(header);
     env->SetLongArrayRegion(header, 0, hcap < H_COUNT ? hcap : H_COUNT, hbuf);
+    return BIO_OK;
+}
+
+// -------- render mesh geometry (ABI minor 6) -------------------------------
+// One-shot at load: the Kotlin side calls meshGeomCount(), then per geom
+// meshGeomInfo() (counts + body index + local transform) to size its buffers,
+// then meshGeomData() to fill them. All three read the cached BioMeshGeometry.
+JNIEXPORT jint JNICALL
+Java_com_biomech_runtime_NativeBridge_meshGeomCount(JNIEnv*, jobject, jlong handle) {
+    AndroidRuntime* rt = asRt(handle);
+    if (!rt) return BIO_ERR_INVALID_ARGUMENT;
+    return static_cast<jint>(ensureMeshGeom(rt).geom_count);
+}
+
+// meta (>=3 ints): [bodyIndex, vertexCount, triangleCount]. xform (>=7 doubles):
+// [localPos x3, localQuatWxyz x4]. Returns BIO_OK or BIO_ERR_INVALID_ARGUMENT.
+JNIEXPORT jint JNICALL
+Java_com_biomech_runtime_NativeBridge_meshGeomInfo(
+        JNIEnv* env, jobject, jlong handle, jint index, jintArray meta, jdoubleArray xform) {
+    AndroidRuntime* rt = asRt(handle);
+    if (!rt || !meta || !xform) return BIO_ERR_INVALID_ARGUMENT;
+    const BioMeshGeometry& mg = ensureMeshGeom(rt);
+    if (index < 0 || static_cast<uint32_t>(index) >= mg.geom_count) return BIO_ERR_INVALID_ARGUMENT;
+    if (env->GetArrayLength(meta) < 3 || env->GetArrayLength(xform) < 7)
+        return BIO_ERR_INVALID_ARGUMENT;
+    const BioMeshGeom& g = mg.geoms[index];
+    jint m3[3] = {static_cast<jint>(g.body_index), static_cast<jint>(g.vertex_count),
+                  static_cast<jint>(g.triangle_count)};
+    env->SetIntArrayRegion(meta, 0, 3, m3);
+    double x7[7] = {g.local_pos[0], g.local_pos[1], g.local_pos[2],
+                    g.local_quat[0], g.local_quat[1], g.local_quat[2], g.local_quat[3]};
+    env->SetDoubleArrayRegion(xform, 0, 7, x7);
+    return BIO_OK;
+}
+
+// vertices (>= 3*vertexCount floats) and indices (>= 3*triangleCount ints) are
+// filled from this geom's mesh-local storage. Bounded to each array's length.
+JNIEXPORT jint JNICALL
+Java_com_biomech_runtime_NativeBridge_meshGeomData(
+        JNIEnv* env, jobject, jlong handle, jint index, jfloatArray vertices,
+        jintArray indices) {
+    AndroidRuntime* rt = asRt(handle);
+    if (!rt) return BIO_ERR_INVALID_ARGUMENT;
+    const BioMeshGeometry& mg = ensureMeshGeom(rt);
+    if (index < 0 || static_cast<uint32_t>(index) >= mg.geom_count) return BIO_ERR_INVALID_ARGUMENT;
+    const BioMeshGeom& g = mg.geoms[index];
+    if (vertices && g.vertices) {
+        const jsize want = static_cast<jsize>(g.vertex_count) * 3;
+        const jsize cap = env->GetArrayLength(vertices);
+        env->SetFloatArrayRegion(vertices, 0, want < cap ? want : cap, g.vertices);
+    }
+    if (indices && g.indices) {
+        const jsize want = static_cast<jsize>(g.triangle_count) * 3;
+        const jsize cap = env->GetArrayLength(indices);
+        // BioMeshGeom.indices is int32_t*, which is jint on arm64; copy directly.
+        env->SetIntArrayRegion(indices, 0, want < cap ? want : cap,
+                               reinterpret_cast<const jint*>(g.indices));
+    }
     return BIO_OK;
 }
 

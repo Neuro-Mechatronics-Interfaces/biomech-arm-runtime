@@ -14,6 +14,8 @@
 -keep public class com.biomech.runtime.ModelInfo { *; }
 -keep public class com.biomech.runtime.ActivationChannel { *; }
 -keep public class com.biomech.runtime.BiomechState { *; }
+-keep public class com.biomech.runtime.BodyInfo { *; }
+-keep public class com.biomech.runtime.MeshGeom { *; }
 -keep public class com.biomech.runtime.SubmitResult { *; }
 -keep public class com.biomech.runtime.SubmitResult$* { *; }
 -keep public class com.biomech.runtime.BiomechException { *; }

@@ -161,6 +161,7 @@ void Model::resolve() {
     dims_.nsite = static_cast<uint32_t>(m_->nsite);
     dims_.nsensordata = static_cast<uint32_t>(m_->nsensordata);
     dims_.nspindle = static_cast<uint32_t>(spindle_muscles_.size());
+    dims_.nbody = static_cast<uint32_t>(m_->nbody);
 }
 
 } // namespace biomech::sim

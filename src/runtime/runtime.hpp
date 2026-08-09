@@ -18,6 +18,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "biomech/biomech_api.h"
 #include "simulation/model.hpp"
@@ -77,6 +78,11 @@ public:
                                                const uint8_t* constrained_dofs);
     int bias_force(const double* qpos, uint32_t nq, double* out_qfrc, uint32_t nv);
 
+    // Render mesh geometry export (ABI minor 6). Resolved once from the immutable
+    // mjModel and cached; all pointers in *out borrow storage owned by this handle
+    // (the cached BioMeshGeom vector and mjModel), valid until destruction.
+    int mesh_geometry(BioMeshGeometry& out);
+
 private:
     Runtime() = default;
     void sim_loop();
@@ -107,6 +113,12 @@ private:
     bool have_consumed_ = false;
 
     std::string manifest_;
+
+    // Render mesh geometry (ABI minor 6), built lazily on first mesh_geometry()
+    // call and cached. Entries borrow mjModel storage (immutable after compile).
+    std::vector<BioMeshGeom> mesh_geoms_;
+    bool mesh_geoms_built_ = false;
+    void build_mesh_geometry_locked(); // requires sim_mutex_ held
 };
 
 } // namespace biomech::runtime

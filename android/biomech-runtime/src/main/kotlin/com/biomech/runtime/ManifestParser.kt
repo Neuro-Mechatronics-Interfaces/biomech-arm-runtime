@@ -54,6 +54,21 @@ internal object ManifestParser {
             }
         }
 
+        // Bodies (ABI minor 6): index/name/parent, index-aligned to bodyPose (7
+        // doubles per body). Present since manifest schema_version 2.
+        val bodies = mutableListOf<BodyInfo>()
+        val bArr = rt.optJSONArray("bodies")
+        if (bArr != null) {
+            for (i in 0 until bArr.length()) {
+                val bo = bArr.getJSONObject(i)
+                bodies += BodyInfo(
+                    index = bo.optInt("index", i),
+                    name = bo.optString("name", "body_$i"),
+                    parent = bo.optInt("parent", -1),
+                )
+            }
+        }
+
         // Identity/profiles come from the package manifest when available; the
         // runtime manifest uses a generic model_id ("biomech-model") and has no
         // package hash or output_profiles.
@@ -102,6 +117,7 @@ internal object ManifestParser {
             nsite = counts.optInt("nsite"),
             ntendon = counts.optInt("ntendon"),
             nspindle = nspindle,
+            nbody = counts.optInt("nbody", bodies.size),
             fusimotorMode = fusimotorMode,
             modelTimestepS = rt.optDouble("physics_timestep_s", 0.002),
             activationIntervalS = rt.optDouble("activation_interval_s", 0.010),
@@ -109,6 +125,7 @@ internal object ManifestParser {
             channels = channels,
             outputProfiles = profiles,
             joints = joints,
+            bodies = bodies,
         )
     }
 
