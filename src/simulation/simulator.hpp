@@ -21,6 +21,24 @@ typedef struct mjData_ mjData;
 
 namespace biomech::sim {
 
+// Output of Simulator::fit_observations (ABI minor 7). The runtime copies these
+// into a BioFitCandidate + BioFitDiagnostics, adding the capture time and model
+// generation it owns. Residuals are in the batch's native units (pixels / metres).
+struct FitResult {
+    std::vector<double> qpos;      // proposed generalized position (length nq)
+    uint32_t space = 0;            // echoes BioObservationSpace
+    uint32_t observation_count = 0;
+    uint32_t matched_count = 0;
+    uint32_t rejected_count = 0;
+    uint32_t iterations = 0;
+    uint32_t clamped_joint_count = 0;
+    uint32_t converged = 0;
+    double residual_rms_before = 0.0;
+    double residual_rms_after = 0.0;
+    double max_abs_dq = 0.0;
+    int64_t base_sim_time_ns = 0;
+};
+
 struct SimConfig {
     // Simulated (and wall) time advanced per published frame; the activation /
     // state cadence. The physics substep count is DERIVED from this and the
@@ -108,6 +126,22 @@ public:
                                                const uint8_t* constrained_dofs);
     int bias_force(const double* qpos, uint32_t nq, double* out_qfrc, uint32_t nv);
 
+    // External kinematic fit (ABI minor 7). Runs a bounded, deterministic damped
+    // Gauss-Newton registration of the model to external observations on the
+    // dedicated fit scratch mjData (fit_d_), starting from the CURRENT live qpos;
+    // the live integration state and rings are never touched. Called by the runtime
+    // under sim_mutex_. Returns BIO_OK (out filled) or BIO_ERR_INVALID_ARGUMENT.
+    int fit_observations(const BioObservationBatch& batch, const BioFitOptions& opts,
+                         FitResult& out);
+
+    // Stage a fit candidate's generalized position for application at the next frame
+    // boundary. Called by the runtime under sim_mutex_ (mutually excluded with
+    // run_frame); the sim thread consumes it in run_frame. Copies qpos (already
+    // limit-respecting). nq must equal the model nq.
+    int stage_fit_qpos(const double* qpos, uint32_t nq);
+    // Drop any staged-but-unapplied fit (used by reset/restore).
+    void clear_pending_fit() { fit_pending_ = false; }
+
 private:
     void apply_activation(int64_t now_ns);
     // Core inverse solve on inv_d_: mj_inverse for the required generalized force,
@@ -123,6 +157,10 @@ private:
                                     const double* weights = nullptr,
                                     const uint8_t* constrained_dofs = nullptr);
     mjData* inverse_scratch(); // lazily mj_makeData(inv_d_)
+    mjData* fit_scratch();     // lazily mj_makeData(fit_d_) for kinematic fit
+    // Consume a staged fit candidate into d_ before stepping (frame boundary). Runs
+    // on the sim thread inside run_frame under sim_mutex_.
+    void apply_pending_fit();
     void apply_fusimotor();
     void apply_extrinsic();        // stage mocap/xfrc/gravity into mjData
     void extract_afferents(state::StateSnapshot& out);
@@ -137,6 +175,13 @@ private:
     SubstepScheduler stepper_; // derives substeps/frame from interval & timestep
     mjData* d_ = nullptr;
     mjData* inv_d_ = nullptr;  // scratch for inverse activation (ABI minor 4), lazy
+    mjData* fit_d_ = nullptr;  // scratch for external kinematic fit (ABI minor 7), lazy
+
+    // --- External kinematic fit staging (ABI minor 7). staged_fit_qpos_ is written
+    // by stage_fit_qpos() (runtime, under sim_mutex_) and consumed by the sim thread
+    // in run_frame via apply_pending_fit(), so mjData stays single-writer. --------
+    std::vector<double> staged_fit_qpos_; // nq, applied at the next frame boundary
+    bool fit_pending_ = false;
 
     // Current excitation applied to mjData.ctrl (double precision internally).
     std::vector<double> excitation_;

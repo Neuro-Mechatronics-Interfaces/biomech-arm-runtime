@@ -21,9 +21,10 @@ class NativeSelfTestInstrumentedTest {
         val major = (v shr 16) and 0xFF
         val minor = (v shr 8) and 0xFF
         assertEquals("ABI major must match the header", 0, major)
-        // ABI minor 6 added per-body poses + mesh geometry export; the AAR must not
-        // regress below the minor those features require.
-        assertTrue("ABI minor must be >= 6 (body_pose / mesh geometry)", minor >= 6)
+        // ABI minor 7 added the external kinematic fit (bio_fit_observations /
+        // bio_apply_fit_candidate); minor 6 added per-body poses + mesh geometry.
+        // The AAR must not regress below the minor those features require.
+        assertTrue("ABI minor must be >= 7 (external kinematic fit)", minor >= 7)
         assertTrue("build string non-empty", BiomechRuntime.nativeBuildString().isNotEmpty())
     }
 

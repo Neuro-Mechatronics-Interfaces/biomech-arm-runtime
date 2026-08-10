@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstring>
 
+#include "runtime/fit_candidate.hpp"
 #include "runtime/manifest.hpp"
 #include "windows/hires_clock.hpp"
 
@@ -274,6 +275,7 @@ int Runtime::reset(const BioResetOptions* opts) {
         std::lock_guard<std::mutex> lk(sim_mutex_);
         sim_->reset(keyframe, clear);
         lockstep_clock_ns_ = 0; // restart the deterministic lockstep clock
+        ++model_generation_;    // invalidate outstanding fit candidates (ABI minor 7)
         publish_snapshot_locked(win::now_ns());
     }
     if (set_running) paused_.store(!run, std::memory_order_release);
@@ -319,6 +321,7 @@ int Runtime::restore_state(const BioSerializedState& state) {
 
     std::lock_guard<std::mutex> lk(sim_mutex_);
     if (!sim_->deserialize(state.data + sizeof(h), h.payload_bytes)) return BIO_ERR_SERIALIZE;
+    ++model_generation_; // invalidate outstanding fit candidates (ABI minor 7)
     publish_snapshot_locked(win::now_ns());
     return BIO_OK;
 }
@@ -427,6 +430,102 @@ int Runtime::mesh_geometry(BioMeshGeometry& out) {
     if (!mesh_geoms_built_) build_mesh_geometry_locked();
     out.geom_count = static_cast<uint32_t>(mesh_geoms_.size());
     out.geoms = mesh_geoms_.empty() ? nullptr : mesh_geoms_.data();
+    return BIO_OK;
+}
+
+// --- External kinematic fit (ABI minor 7) ----------------------------------
+
+namespace {
+// Copy a Simulator FitResult's scalar diagnostics into a BioFitDiagnostics,
+// honoring the caller's struct_size (all fields here fit within the single ABI
+// minor 7 struct, so this is a straight copy once struct_size is large enough).
+void fill_diag(BioFitDiagnostics& d, const sim::FitResult& r, int64_t capture_time_ns,
+               uint64_t generation) {
+    d.space = r.space;
+    d.observation_count = r.observation_count;
+    d.matched_count = r.matched_count;
+    d.rejected_count = r.rejected_count;
+    d.iterations = r.iterations;
+    d.clamped_joint_count = r.clamped_joint_count;
+    d.converged = r.converged;
+    d.residual_rms_before = r.residual_rms_before;
+    d.residual_rms_after = r.residual_rms_after;
+    d.max_abs_dq = r.max_abs_dq;
+    d.capture_time_ns = capture_time_ns;
+    d.base_sim_time_ns = r.base_sim_time_ns;
+    d.model_generation = generation;
+}
+} // namespace
+
+int Runtime::fit_observations(const BioObservationBatch* batch, const BioFitOptions* options,
+                              BioFitCandidate** out_candidate, BioFitDiagnostics* out_diagnostics) {
+    if (out_candidate) *out_candidate = nullptr;
+    if (!batch) return BIO_ERR_INVALID_ARGUMENT;
+    if (batch->struct_size < sizeof(BioObservationBatch)) return BIO_ERR_INVALID_ARGUMENT;
+    if (options && options->struct_size < sizeof(BioFitOptions)) return BIO_ERR_INVALID_ARGUMENT;
+
+    BioFitOptions opts;
+    std::memset(&opts, 0, sizeof(opts));
+    opts.struct_size = sizeof(opts);
+    if (options) {
+        opts.max_iterations = options->max_iterations;
+        opts.damping = options->damping;
+        opts.convergence_eps = options->convergence_eps;
+    }
+
+    sim::FitResult result;
+    int status;
+    uint64_t gen;
+    {
+        // Control-plane: exclude the sim thread while the fit scratch is used. The
+        // solve never touches the live d_ / rings, so a running forward sim is
+        // undisturbed apart from this brief lock.
+        std::lock_guard<std::mutex> lk(sim_mutex_);
+        status = sim_->fit_observations(*batch, opts, result);
+        gen = model_generation_;
+    }
+
+    // Diagnostics are populated even on a rejected batch (matched_count etc.), so a
+    // caller can see WHY it was rejected.
+    if (out_diagnostics &&
+        out_diagnostics->struct_size >= sizeof(BioFitDiagnostics)) {
+        fill_diag(*out_diagnostics, result, batch->capture_time_ns, gen);
+    }
+    if (status != BIO_OK) return status;
+
+    auto* c = new (std::nothrow) BioFitCandidate();
+    if (!c) return BIO_ERR_INTERNAL;
+    c->owner = this;
+    c->generation = gen;
+    c->consumed = false;
+    c->qpos = result.qpos;
+    c->diag.struct_size = sizeof(BioFitDiagnostics);
+    fill_diag(c->diag, result, batch->capture_time_ns, gen);
+
+    if (out_candidate) *out_candidate = c;
+    else delete c; // caller does not want the candidate; do not leak it
+    return BIO_OK;
+}
+
+int Runtime::apply_fit_candidate(BioFitCandidate* candidate, uint32_t joint_limit_policy) {
+    if (!candidate) return BIO_ERR_INVALID_ARGUMENT;
+    // Foreign handle, stale generation, or an already-consumed candidate are all
+    // rejected as no-longer-applicable (BIO_ERR_STALE_FRAME), deterministically.
+    if (candidate->owner != this) return BIO_ERR_STALE_FRAME;
+    if (candidate->consumed) return BIO_ERR_STALE_FRAME;
+
+    std::lock_guard<std::mutex> lk(sim_mutex_);
+    if (candidate->generation != model_generation_) return BIO_ERR_STALE_FRAME;
+    // BIO_FIT_LIMIT_REJECT: refuse a candidate whose fit saturated a joint limit
+    // (the observations implied an out-of-range posture). The staged qpos itself is
+    // always limit-respecting, so BIO_FIT_LIMIT_CLAMP simply applies it.
+    if (joint_limit_policy == BIO_FIT_LIMIT_REJECT && candidate->diag.clamped_joint_count > 0)
+        return BIO_ERR_INFEASIBLE;
+
+    const int st = sim_->stage_fit_qpos(candidate->qpos.data(),
+                                        static_cast<uint32_t>(candidate->qpos.size()));
+    if (st != BIO_OK) return st;
+    candidate->consumed = true; // one-shot: a second apply is rejected above
     return BIO_OK;
 }
 

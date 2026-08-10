@@ -189,9 +189,9 @@ blocker for the first port.
 
 | Surface              | Version    | Compatibility rule                         |
 |----------------------|------------|--------------------------------------------|
-| Android library      | 0.1.0      | semver; consumer coordinate `local.biomech:biomech-runtime` |
-| C ABI                | 0.2.0      | `BIOMECH_ABI_VERSION_*`; additive within a major |
-| Model manifest schema| 2          | `schema_version` in `model_manifest.json`  |
+| Android library      | 0.7.0      | semver; consumer coordinate `local.biomech:biomech-runtime` |
+| C ABI                | 0.7.0 (major 0, minor 7) | `BIOMECH_ABI_VERSION_*`; additive within a major. Minor 7 adds the external kinematic fit (`bio_fit_observations` / `bio_apply_fit_candidate`, see [`kinematic_fit.md`](kinematic_fit.md)) |
+| Model manifest schema| 3          | `schema_version` in `model_manifest.json`; schema 3 adds the `kinematic_fit` capability section |
 | `.bactr` schema      | 1          | `kSchemaVersion`; reader rejects other majors |
 | MuJoCo               | 3.2.6      | pinned; do not bump for the port           |
 

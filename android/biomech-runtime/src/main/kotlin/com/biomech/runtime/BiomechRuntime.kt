@@ -337,6 +337,130 @@ class BiomechRuntime : AutoCloseable {
         out
     }
 
+    // -------------------------------------------------------------------------
+    // External kinematic fit (ABI minor 7). Control-plane (exclusive lock); the
+    // fit runs on a native scratch mjData and does not perturb the live sim, and an
+    // applied candidate becomes visible only at the next 100 Hz frame boundary. Do
+    // not call from the poll/submit hot path.
+    // -------------------------------------------------------------------------
+    /**
+     * Register the model to external observations of named sites/bodies and return an
+     * owned, inspectable [FitCandidate] (the proposed generalized position plus
+     * [FitDiagnostics]) WITHOUT touching the live simulation. Resolve each
+     * observation's [KinematicObservation.targetId] against [ModelInfo.bodies] (for
+     * [ObservationTarget.BODY]) or the manifest `sites` list (for
+     * [ObservationTarget.SITE]).
+     *
+     * The returned candidate must be [applyFitCandidate]-ed to take effect and
+     * [FitCandidate.close]-d to free its native storage.
+     *
+     * @param space whether [observations] are 2D image pixels or 3D world metres.
+     * @param captureTimeNs upstream capture timestamp (recorded as the age basis).
+     * @param observations at least one; all interpreted in [space].
+     * @param camera required for [ObservationSpace.IMAGE_2D], ignored for WORLD_3D.
+     * @throws BiomechException on a malformed batch (unknown id, non-finite point,
+     *         IMAGE_2D without a camera, zero matched points): the raw BioStatus.
+     * @throws IllegalArgumentException on obviously invalid Kotlin arguments.
+     */
+    @JvmOverloads
+    fun fitObservations(
+        space: ObservationSpace,
+        captureTimeNs: Long,
+        observations: List<KinematicObservation>,
+        camera: CameraMetadata? = null,
+        options: FitOptions = FitOptions(),
+    ): FitCandidate = lock.write {
+        if (closed || handle == 0L) throw closedException()
+        require(observations.isNotEmpty()) { "observations must not be empty" }
+        require(space != ObservationSpace.IMAGE_2D || camera != null) {
+            "IMAGE_2D fit requires camera metadata"
+        }
+        val n = observations.size
+        val targetTypes = IntArray(n) { observations[it].target.nativeValue }
+        val targetIds = IntArray(n) { observations[it].targetId }
+        val points = FloatArray(n * 3)
+        val confidences = FloatArray(n)
+        for (i in 0 until n) {
+            val o = observations[i]
+            require(o.point.size >= if (space == ObservationSpace.IMAGE_2D) 2 else 3) {
+                "observation $i point too short for $space"
+            }
+            points[3 * i] = o.point[0]
+            points[3 * i + 1] = o.point[1]
+            points[3 * i + 2] = if (o.point.size >= 3) o.point[2] else 0f
+            confidences[i] = o.confidence
+        }
+        val cam = camera?.let {
+            require(it.camFromWorldQuatWxyz.size >= 4 && it.camFromWorldPos.size >= 3) {
+                "camera quaternion[4] + position[3] required"
+            }
+            doubleArrayOf(
+                it.fx, it.fy, it.cx, it.cy,
+                it.camFromWorldQuatWxyz[0], it.camFromWorldQuatWxyz[1],
+                it.camFromWorldQuatWxyz[2], it.camFromWorldQuatWxyz[3],
+                it.camFromWorldPos[0], it.camFromWorldPos[1], it.camFromWorldPos[2],
+            )
+        }
+
+        val diagLong = LongArray(10)
+        val diagDouble = DoubleArray(3)
+        val qpos = DoubleArray(modelInfo.nq)
+        val statusOut = IntArray(1)
+        val ptr = NativeBridge.fitObservations(
+            handle, space.nativeValue, captureTimeNs, targetTypes, targetIds, points, confidences,
+            cam, camera?.imageWidth ?: 0, camera?.imageHeight ?: 0,
+            options.maxIterations, options.damping, options.convergenceEps,
+            diagLong, diagDouble, qpos, statusOut,
+        )
+        val status = statusOut[0]
+        if (ptr == 0L || status != 0) {
+            if (ptr != 0L) NativeBridge.fitCandidateDestroy(ptr)
+            throw BiomechException(status, "bio_fit_observations")
+        }
+        FitCandidate(ptr, qpos, decodeDiagnostics(diagLong, diagDouble))
+    }
+
+    /**
+     * Stage [candidate] to be applied at the next 100 Hz simulation boundary
+     * (bio_step_frame while paused, or the real-time loop). Does not write model
+     * state on this thread; the simulation thread applies it before the next frame.
+     * Validates ownership, model generation and freshness natively.
+     *
+     * @param policy joint-limit behavior; [JointLimitPolicy.REJECT] refuses a
+     *        candidate whose fit saturated a joint limit.
+     * @return the candidate's [FitDiagnostics] (also on [FitCandidate.diagnostics]).
+     * @throws BiomechException `STALE_FRAME` (foreign/stale/already-applied),
+     *         `INFEASIBLE` (REJECT and a joint limit was hit), or `INVALID_ARGUMENT`.
+     */
+    @JvmOverloads
+    fun applyFitCandidate(
+        candidate: FitCandidate,
+        policy: JointLimitPolicy = JointLimitPolicy.CLAMP,
+    ): FitDiagnostics = lock.write {
+        if (closed || handle == 0L) throw closedException()
+        require(candidate.isOpen) { "candidate is closed" }
+        val st = NativeBridge.applyFitCandidate(handle, candidate.nativePtr, policy.nativeValue)
+        if (st != 0) throw BiomechException(st, "bio_apply_fit_candidate")
+        candidate.diagnostics
+    }
+
+    private fun decodeDiagnostics(l: LongArray, d: DoubleArray) = FitDiagnostics(
+        space = if (l[0].toInt() == ObservationSpace.IMAGE_2D.nativeValue) ObservationSpace.IMAGE_2D
+            else ObservationSpace.WORLD_3D,
+        observationCount = l[1].toInt(),
+        matchedCount = l[2].toInt(),
+        rejectedCount = l[3].toInt(),
+        iterations = l[4].toInt(),
+        clampedJointCount = l[5].toInt(),
+        converged = l[6] != 0L,
+        residualRmsBefore = d[0],
+        residualRmsAfter = d[1],
+        maxAbsDq = d[2],
+        captureTimeNs = l[7],
+        baseSimTimeNs = l[8],
+        modelGeneration = l[9],
+    )
+
     /**
      * Poll implementation. The caller must hold either the read or the write lock;
      * a fresh snapshot is allocated per call for value-semantics safety. Site arrays

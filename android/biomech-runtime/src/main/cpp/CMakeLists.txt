@@ -126,6 +126,9 @@ add_library(biomech_android SHARED
     # Inverse-activation static-optimization QP (ABI minor 4): the simulator's
     # inverse solve calls into it, so it must be in the .so.
     ${SRC}/inverse/static_optimization.cpp
+    # External kinematic fit kernel (ABI minor 7): the simulator's fit solve calls
+    # into it, so it must be in the .so.
+    ${SRC}/inverse/kinematic_fit.cpp
     ${SRC}/state/state_extractor.cpp
     # Afferent (group-Ia spindle) model + its post-step mjData extractor (ABI
     # minor 3): the runtime now calls into these, so they must be in the .so.

@@ -20,4 +20,10 @@
 -keep public class com.biomech.runtime.SubmitResult$* { *; }
 -keep public class com.biomech.runtime.BiomechException { *; }
 -keep public class com.biomech.runtime.BiomechException$* { *; }
+# External kinematic fit value types (ABI minor 7).
+-keep public class com.biomech.runtime.FitCandidate { *; }
+-keep public class com.biomech.runtime.FitDiagnostics { *; }
+-keep public class com.biomech.runtime.FitOptions { *; }
+-keep public class com.biomech.runtime.KinematicObservation { *; }
+-keep public class com.biomech.runtime.CameraMetadata { *; }
 -keepclassmembers enum com.biomech.runtime.** { *; }

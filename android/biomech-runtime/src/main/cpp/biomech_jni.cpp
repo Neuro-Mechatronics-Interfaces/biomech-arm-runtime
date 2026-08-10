@@ -651,6 +651,144 @@ Java_com_biomech_runtime_NativeBridge_biasForce(
     return status;
 }
 
+// -------- external kinematic fit (ABI minor 7) -----------------------------
+// fitObservations builds a BioObservationBatch from parallel dependency-light
+// arrays (no MediaPipe/vision types cross JNI), runs the native fit, and returns
+// the OWNED candidate handle as a jlong (0 on error). Diagnostics + the proposed
+// qpos are copied out into caller arrays; the candidate is later applied via
+// applyFitCandidate and freed via fitCandidateDestroy.
+//
+// outDiagLong (>=10): [space, observationCount, matchedCount, rejectedCount,
+//   iterations, clampedJointCount, converged, captureTimeNs, baseSimTimeNs,
+//   modelGeneration]. outDiagDouble (>=3): [residualBefore, residualAfter,
+//   maxAbsDq]. outQpos (nq): the candidate qpos (only written on success).
+//   camera (>=11 or null): [fx, fy, cx, cy, qw, qx, qy, qz, tx, ty, tz].
+JNIEXPORT jlong JNICALL
+Java_com_biomech_runtime_NativeBridge_fitObservations(
+        JNIEnv* env, jobject, jlong handle, jint space, jlong captureTimeNs,
+        jintArray targetTypes, jintArray targetIds, jfloatArray points, jfloatArray confidences,
+        jdoubleArray camera, jint imageW, jint imageH, jint maxIter, jdouble damping,
+        jdouble convergenceEps, jlongArray outDiagLong, jdoubleArray outDiagDouble,
+        jdoubleArray outQpos, jintArray outStatus) {
+    auto setStatus = [&](int s) {
+        if (outStatus && env->GetArrayLength(outStatus) >= 1) {
+            jint v = s;
+            env->SetIntArrayRegion(outStatus, 0, 1, &v);
+        }
+    };
+    AndroidRuntime* rt = asRt(handle);
+    if (!rt || !targetTypes || !targetIds || !points || !confidences) {
+        setStatus(BIO_ERR_INVALID_ARGUMENT);
+        return 0;
+    }
+    const jsize n = env->GetArrayLength(targetTypes);
+    if (env->GetArrayLength(targetIds) != n || env->GetArrayLength(confidences) != n ||
+        env->GetArrayLength(points) != n * 3) {
+        setStatus(BIO_ERR_INVALID_ARGUMENT);
+        return 0;
+    }
+
+    std::vector<jint> tt(n), ti(n);
+    std::vector<jfloat> pts(static_cast<size_t>(n) * 3), conf(n);
+    if (n > 0) {
+        env->GetIntArrayRegion(targetTypes, 0, n, tt.data());
+        env->GetIntArrayRegion(targetIds, 0, n, ti.data());
+        env->GetFloatArrayRegion(points, 0, n * 3, pts.data());
+        env->GetFloatArrayRegion(confidences, 0, n, conf.data());
+    }
+
+    std::vector<BioObservation> obs(static_cast<size_t>(n));
+    for (jsize i = 0; i < n; ++i) {
+        std::memset(&obs[i], 0, sizeof(BioObservation));
+        obs[i].target_type = static_cast<uint32_t>(tt[i]);
+        obs[i].target_id = static_cast<uint32_t>(ti[i]);
+        obs[i].point[0] = pts[3 * i + 0];
+        obs[i].point[1] = pts[3 * i + 1];
+        obs[i].point[2] = pts[3 * i + 2];
+        obs[i].confidence = conf[i];
+    }
+
+    BioCameraMetadata cam;
+    bool have_cam = false;
+    if (camera && env->GetArrayLength(camera) >= 11) {
+        double c[11];
+        env->GetDoubleArrayRegion(camera, 0, 11, c);
+        std::memset(&cam, 0, sizeof(cam));
+        cam.struct_size = sizeof(cam);
+        cam.image_width = static_cast<uint32_t>(imageW);
+        cam.image_height = static_cast<uint32_t>(imageH);
+        cam.fx = c[0]; cam.fy = c[1]; cam.cx = c[2]; cam.cy = c[3];
+        cam.cam_from_world_quat[0] = c[4]; cam.cam_from_world_quat[1] = c[5];
+        cam.cam_from_world_quat[2] = c[6]; cam.cam_from_world_quat[3] = c[7];
+        cam.cam_from_world_pos[0] = c[8]; cam.cam_from_world_pos[1] = c[9];
+        cam.cam_from_world_pos[2] = c[10];
+        have_cam = true;
+    }
+
+    BioObservationBatch batch;
+    std::memset(&batch, 0, sizeof(batch));
+    batch.struct_size = sizeof(batch);
+    batch.space = static_cast<uint32_t>(space);
+    batch.capture_time_ns = captureTimeNs;
+    batch.observation_count = static_cast<uint32_t>(n);
+    batch.observations = obs.data();
+    batch.camera = have_cam ? &cam : nullptr;
+
+    BioFitOptions opts;
+    std::memset(&opts, 0, sizeof(opts));
+    opts.struct_size = sizeof(opts);
+    opts.max_iterations = maxIter > 0 ? static_cast<uint32_t>(maxIter) : 0u;
+    opts.damping = damping;
+    opts.convergence_eps = convergenceEps;
+
+    BioFitDiagnostics diag;
+    std::memset(&diag, 0, sizeof(diag));
+    diag.struct_size = sizeof(diag);
+    BioFitCandidate* cand = nullptr;
+    int status = bio_fit_observations(rt->h, &batch, &opts, &cand, &diag);
+    setStatus(status);
+
+    // Diagnostics are populated even on rejection; always copy them out.
+    if (outDiagLong && env->GetArrayLength(outDiagLong) >= 10) {
+        jlong d[10] = {static_cast<jlong>(diag.space),
+                       static_cast<jlong>(diag.observation_count),
+                       static_cast<jlong>(diag.matched_count),
+                       static_cast<jlong>(diag.rejected_count),
+                       static_cast<jlong>(diag.iterations),
+                       static_cast<jlong>(diag.clamped_joint_count),
+                       static_cast<jlong>(diag.converged),
+                       diag.capture_time_ns,
+                       diag.base_sim_time_ns,
+                       static_cast<jlong>(diag.model_generation)};
+        env->SetLongArrayRegion(outDiagLong, 0, 10, d);
+    }
+    if (outDiagDouble && env->GetArrayLength(outDiagDouble) >= 3) {
+        double dd[3] = {diag.residual_rms_before, diag.residual_rms_after, diag.max_abs_dq};
+        env->SetDoubleArrayRegion(outDiagDouble, 0, 3, dd);
+    }
+    if (cand && outQpos) {
+        const jsize nq = env->GetArrayLength(outQpos);
+        std::vector<double> qp(static_cast<size_t>(nq));
+        if (bio_fit_candidate_get_qpos(cand, qp.data(), static_cast<uint32_t>(nq)) == BIO_OK)
+            env->SetDoubleArrayRegion(outQpos, 0, nq, qp.data());
+    }
+    return reinterpret_cast<jlong>(cand); // 0 when cand == nullptr
+}
+
+JNIEXPORT jint JNICALL
+Java_com_biomech_runtime_NativeBridge_applyFitCandidate(
+        JNIEnv*, jobject, jlong handle, jlong candidatePtr, jint jointLimitPolicy) {
+    AndroidRuntime* rt = asRt(handle);
+    if (!rt || candidatePtr == 0) return BIO_ERR_INVALID_ARGUMENT;
+    return bio_apply_fit_candidate(rt->h, reinterpret_cast<BioFitCandidate*>(candidatePtr),
+                                   static_cast<uint32_t>(jointLimitPolicy));
+}
+
+JNIEXPORT void JNICALL
+Java_com_biomech_runtime_NativeBridge_fitCandidateDestroy(JNIEnv*, jobject, jlong candidatePtr) {
+    bio_fit_candidate_destroy(reinterpret_cast<BioFitCandidate*>(candidatePtr));
+}
+
 JNIEXPORT jint JNICALL
 Java_com_biomech_runtime_NativeBridge_reset(
         JNIEnv*, jobject, jlong handle, jboolean useKeyframe, jint keyframeIndex,

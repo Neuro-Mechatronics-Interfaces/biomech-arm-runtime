@@ -147,6 +147,35 @@ ReplayReader.open(path).use { r ->
 `ReplayReader` exposes `modelId`, `channelCount`, `frameCount`, `footerPresent`,
 `activationIntervalS`, `isTruncated`, `isCrcMismatch`.
 
+## External kinematic fit (ABI minor 7)
+
+Register the model to external kinematic evidence (camera hand/arm landmarks, mocap,
+…) without any tracker-specific type. `fitObservations` returns an owned,
+inspectable `FitCandidate`; `applyFitCandidate` stages it for the next 100 Hz frame.
+
+```kotlin
+val obs = landmarks.map {
+    KinematicObservation(ObservationTarget.BODY, it.bodyId,
+                         floatArrayOf(it.x, it.y, it.z), it.confidence)
+}
+rt.fitObservations(ObservationSpace.WORLD_3D, captureNs, obs).use { cand ->
+    if (cand.diagnostics.residualRmsAfter < cand.diagnostics.residualRmsBefore)
+        rt.applyFitCandidate(cand, JointLimitPolicy.CLAMP)   // visible next frame
+}
+```
+
+- The fit runs on a native scratch and does **not** mutate the live sim; the applied
+  candidate becomes visible only at the next `stepFrame` (paused) or real-time frame.
+- Resolve `targetId` against `modelInfo.bodies` (`BODY`) or the manifest `sites`
+  list (`SITE`). `IMAGE_2D` requires `CameraMetadata` (pinhole, world→camera
+  extrinsics); `WORLD_3D` is the world frame of `bodyPose`/site poses. See
+  [kinematic_fit.md](kinematic_fit.md) for coordinate frames, ownership, generation
+  binding, stale-candidate rejection, thread-safety, the apply boundary, and the
+  joint-limit policy.
+- `applyFitCandidate` throws `Codes.STALE_FRAME` (foreign/stale/already-applied),
+  `Codes.INFEASIBLE` (`REJECT` and the fit hit a joint limit), or
+  `Codes.INVALID_ARGUMENT`. `FitCandidate` is `AutoCloseable`.
+
 ## Model assets
 
 `ModelAssets.ensureExtracted(context, modelId, verifyAllHashes=false): Extracted`

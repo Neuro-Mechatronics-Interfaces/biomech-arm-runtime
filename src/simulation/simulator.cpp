@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "afferent/afferent_extractor.hpp"
+#include "inverse/kinematic_fit.hpp"
 #include "inverse/static_optimization.hpp"
 #include "state/state_extractor.hpp"
 
@@ -59,6 +60,7 @@ Simulator::Simulator(Model& model, transport::SpscActivationRing& ring,
 Simulator::~Simulator() {
     if (d_) mj_deleteData(d_);
     if (inv_d_) mj_deleteData(inv_d_); // scratch for inverse activation (ABI minor 4)
+    if (fit_d_) mj_deleteData(fit_d_); // scratch for external kinematic fit (ABI minor 7)
 }
 
 void Simulator::reset(int keyframe_index, bool clear_counters) {
@@ -79,6 +81,7 @@ void Simulator::reset(int keyframe_index, bool clear_counters) {
     last_fresh_wall_ns_ = 0;
     newest_source_time_ns_ = 0;
     diverged_ = false;
+    fit_pending_ = false; // drop any staged kinematic-fit candidate (ABI minor 7)
     last_warning_total_ = total_warnings(d_);
     stepper_.reset(); // restart the substep accumulator with sim time (d_->time == 0)
     if (clear_counters) counters_ = state::Counters{};
@@ -498,11 +501,223 @@ int Simulator::bias_force(const double* qpos, uint32_t nq, double* out_qfrc, uin
     return BIO_OK;
 }
 
+// --- External kinematic fit (ABI minor 7) ----------------------------------
+// Registration of the model to external observations. Everything below runs on
+// fit_d_ (a scratch mjData distinct from the live d_ and the inverse inv_d_),
+// called by the runtime under sim_mutex_, so it never perturbs the forward path.
+
+mjData* Simulator::fit_scratch() {
+    if (!fit_d_) fit_d_ = mj_makeData(model_.handle());
+    return fit_d_;
+}
+
+namespace {
+bool finite2(const float* p) { return std::isfinite(p[0]) && std::isfinite(p[1]); }
+bool finite3(const float* p) {
+    return std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]);
+}
+} // namespace
+
+int Simulator::fit_observations(const BioObservationBatch& batch, const BioFitOptions& opts,
+                                FitResult& out) {
+    mjModel* m = model_.handle();
+    const int nq = m->nq;
+    const int nv = m->nv;
+
+    // ---- validate the batch structurally --------------------------------------
+    if (batch.observation_count == 0 || !batch.observations) return BIO_ERR_INVALID_ARGUMENT;
+    if (batch.space != BIO_OBS_SPACE_IMAGE_2D && batch.space != BIO_OBS_SPACE_WORLD_3D)
+        return BIO_ERR_INVALID_ARGUMENT;
+    const bool image = (batch.space == BIO_OBS_SPACE_IMAGE_2D);
+
+    inverse::FitCamera cam;
+    if (image) {
+        const BioCameraMetadata* c = batch.camera;
+        if (!c) return BIO_ERR_INVALID_ARGUMENT;
+        const bool finite_intr = std::isfinite(c->fx) && std::isfinite(c->fy) &&
+                                 std::isfinite(c->cx) && std::isfinite(c->cy);
+        bool finite_ext = true;
+        for (int i = 0; i < 4; ++i) finite_ext = finite_ext && std::isfinite(c->cam_from_world_quat[i]);
+        for (int i = 0; i < 3; ++i) finite_ext = finite_ext && std::isfinite(c->cam_from_world_pos[i]);
+        if (!finite_intr || !finite_ext) return BIO_ERR_INVALID_ARGUMENT;
+        double q[4] = {c->cam_from_world_quat[0], c->cam_from_world_quat[1],
+                       c->cam_from_world_quat[2], c->cam_from_world_quat[3]};
+        if (mju_normalize4(q) < mjMINVAL) { q[0] = 1.0; q[1] = q[2] = q[3] = 0.0; }
+        mju_quat2Mat(cam.R_cw, q);
+        cam.t_cw[0] = c->cam_from_world_pos[0];
+        cam.t_cw[1] = c->cam_from_world_pos[1];
+        cam.t_cw[2] = c->cam_from_world_pos[2];
+        cam.fx = c->fx; cam.fy = c->fy; cam.cx = c->cx; cam.cy = c->cy;
+    }
+
+    // ---- resolve observations: hard-reject unknown ids / non-finite points -----
+    // A confidence <= 0 point is valid but counted as rejected and ignored.
+    struct Active { uint32_t target_type; uint32_t target_id; double obs[3]; double conf; };
+    std::vector<Active> active;
+    active.reserve(batch.observation_count);
+    uint32_t rejected = 0;
+    for (uint32_t i = 0; i < batch.observation_count; ++i) {
+        const BioObservation& o = batch.observations[i];
+        if (o.target_type == BIO_OBS_TARGET_SITE) {
+            if (o.target_id >= static_cast<uint32_t>(m->nsite)) return BIO_ERR_INVALID_ARGUMENT;
+        } else if (o.target_type == BIO_OBS_TARGET_BODY) {
+            if (o.target_id >= static_cast<uint32_t>(m->nbody)) return BIO_ERR_INVALID_ARGUMENT;
+        } else {
+            return BIO_ERR_INVALID_ARGUMENT; // unknown target kind
+        }
+        const bool ok_finite = image ? finite2(o.point) : finite3(o.point);
+        if (!ok_finite) return BIO_ERR_INVALID_ARGUMENT;
+        if (!(o.confidence > 0.0f)) { ++rejected; continue; }
+        Active a;
+        a.target_type = o.target_type;
+        a.target_id = o.target_id;
+        a.obs[0] = o.point[0];
+        a.obs[1] = o.point[1];
+        a.obs[2] = image ? 0.0 : o.point[2];
+        a.conf = o.confidence;
+        active.push_back(a);
+    }
+
+    // Fill the shape/id-level diagnostics regardless of the outcome below.
+    out.qpos.assign(static_cast<size_t>(nq), 0.0);
+    out.space = batch.space;
+    out.observation_count = batch.observation_count;
+    out.matched_count = static_cast<uint32_t>(active.size());
+    out.rejected_count = rejected;
+    out.iterations = 0;
+    out.clamped_joint_count = 0;
+    out.converged = 0;
+    out.residual_rms_before = 0.0;
+    out.residual_rms_after = 0.0;
+    out.max_abs_dq = 0.0;
+    out.base_sim_time_ns = static_cast<int64_t>(d_->time * 1e9);
+
+    if (active.empty()) return BIO_ERR_INVALID_ARGUMENT; // nothing to fit
+
+    // ---- scratch: start from the CURRENT live posture --------------------------
+    mjData* s = fit_scratch();
+    if (!s) return BIO_ERR_INTERNAL;
+    mj_resetData(m, s);
+    std::memcpy(s->qpos, d_->qpos, sizeof(double) * nq);
+    // Match the live mocap placement so mocap-anchored sites resolve identically.
+    if (m->nmocap > 0) {
+        std::memcpy(s->mocap_pos, d_->mocap_pos, sizeof(double) * m->nmocap * 3);
+        std::memcpy(s->mocap_quat, d_->mocap_quat, sizeof(double) * m->nmocap * 4);
+    }
+    std::vector<double> base_qpos(s->qpos, s->qpos + nq);
+
+    const inverse::FitSpace space =
+        image ? inverse::FitSpace::kImage2D : inverse::FitSpace::kWorld3D;
+    const inverse::FitCamera* camp = image ? &cam : nullptr;
+    const uint32_t max_iter = opts.max_iterations ? opts.max_iterations : 16u;
+    const double damping = opts.damping > 0.0 ? opts.damping : 1e-3;
+    const double eps = opts.convergence_eps > 0.0 ? opts.convergence_eps : 1e-6;
+
+    // Per-point world position + 3xnv Jacobian, reused across iterations.
+    const size_t np = active.size();
+    std::vector<double> jac(np * 3 * static_cast<size_t>(nv));
+    std::vector<inverse::FitPoint> pts(np);
+    std::vector<double> dq(nv);
+    std::vector<uint8_t> joint_clamped(m->njnt, 0);
+
+    auto assemble = [&]() {
+        mj_kinematics(m, s);
+        mj_comPos(m, s); // populate cdof so the Jacobians are valid
+        for (size_t k = 0; k < np; ++k) {
+            const Active& a = active[k];
+            double* jp = jac.data() + k * 3 * nv;
+            const double* wp;
+            if (a.target_type == BIO_OBS_TARGET_SITE) {
+                wp = s->site_xpos + 3 * a.target_id;
+                mj_jacSite(m, s, jp, nullptr, static_cast<int>(a.target_id));
+            } else {
+                wp = s->xpos + 3 * a.target_id;
+                mj_jac(m, s, jp, nullptr, wp, static_cast<int>(a.target_id));
+            }
+            inverse::FitPoint& p = pts[k];
+            p.world_pos[0] = wp[0]; p.world_pos[1] = wp[1]; p.world_pos[2] = wp[2];
+            p.jac = jp;
+            p.obs[0] = a.obs[0]; p.obs[1] = a.obs[1]; p.obs[2] = a.obs[2];
+            p.confidence = a.conf;
+        }
+    };
+
+    uint32_t iters = 0;
+    bool converged = false;
+    double first_rms = 0.0;
+    for (uint32_t it = 0; it < max_iter; ++it) {
+        assemble();
+        inverse::FitStepResult step =
+            inverse::fit_gauss_newton_step(pts.data(), static_cast<int>(np), nv, space, camp,
+                                           damping, dq.data());
+        if (it == 0) first_rms = step.residual_rms;
+        if (!step.ok || step.rows == 0) break;
+        ++iters;
+        mj_integratePos(m, s->qpos, dq.data(), 1.0);
+
+        // Project single-DOF limited joints back into range; flag any that clamp.
+        for (int j = 0; j < m->njnt; ++j) {
+            if (!m->jnt_limited[j]) continue;
+            const int jt = m->jnt_type[j];
+            if (jt != mjJNT_HINGE && jt != mjJNT_SLIDE) continue;
+            const int adr = m->jnt_qposadr[j];
+            const double lo = m->jnt_range[2 * j + 0];
+            const double hi = m->jnt_range[2 * j + 1];
+            if (s->qpos[adr] < lo) { s->qpos[adr] = lo; joint_clamped[j] = 1; }
+            else if (s->qpos[adr] > hi) { s->qpos[adr] = hi; joint_clamped[j] = 1; }
+        }
+
+        double max_dq = 0.0;
+        for (int c = 0; c < nv; ++c) max_dq = std::fmax(max_dq, std::fabs(dq[c]));
+        if (max_dq < eps) { converged = true; break; }
+    }
+
+    // Final residual at the candidate posture.
+    assemble();
+    const double after_rms = inverse::fit_residual_rms(pts.data(), static_cast<int>(np), space, camp);
+
+    uint32_t clamped = 0;
+    for (int j = 0; j < m->njnt; ++j) clamped += joint_clamped[j];
+    double max_abs_dq = 0.0;
+    for (int k = 0; k < nq; ++k)
+        max_abs_dq = std::fmax(max_abs_dq, std::fabs(s->qpos[k] - base_qpos[k]));
+
+    std::memcpy(out.qpos.data(), s->qpos, sizeof(double) * nq);
+    out.iterations = iters;
+    out.clamped_joint_count = clamped;
+    out.converged = converged ? 1u : 0u;
+    out.residual_rms_before = first_rms;
+    out.residual_rms_after = after_rms;
+    out.max_abs_dq = max_abs_dq;
+    return BIO_OK;
+}
+
+int Simulator::stage_fit_qpos(const double* qpos, uint32_t nq) {
+    const mjModel* m = model_.handle();
+    if (!qpos || nq != static_cast<uint32_t>(m->nq)) return BIO_ERR_INVALID_ARGUMENT;
+    staged_fit_qpos_.assign(qpos, qpos + nq);
+    fit_pending_ = true; // consumed by apply_pending_fit() at the next frame boundary
+    return BIO_OK;
+}
+
+void Simulator::apply_pending_fit() {
+    if (!fit_pending_) return;
+    const mjModel* m = model_.handle();
+    if (staged_fit_qpos_.size() == static_cast<size_t>(m->nq)) {
+        std::memcpy(d_->qpos, staged_fit_qpos_.data(), sizeof(double) * m->nq);
+        // Refresh derived kinematics so a snapshot taken this frame is consistent
+        // with the applied posture; the subsequent mj_step integrates from here.
+        mj_forward(m, d_);
+    }
+    fit_pending_ = false;
+}
+
 bool Simulator::run_frame(int64_t now_ns, state::StateSnapshot& out) {
     const mjModel* m = model_.handle();
 
     uint32_t frame_flags = 0;
 
+    apply_pending_fit(); // consume a staged kinematic-fit candidate at the boundary
     apply_activation(now_ns);
     apply_fusimotor();
     write_ctrl_to_data();
@@ -630,6 +845,7 @@ bool Simulator::deserialize(const uint8_t* buf, size_t size) {
 
     mj_forward(m, d_);
     diverged_ = false;
+    fit_pending_ = false; // a restored state supersedes any staged kinematic fit
     last_warning_total_ = total_warnings(d_);
     return true;
 }

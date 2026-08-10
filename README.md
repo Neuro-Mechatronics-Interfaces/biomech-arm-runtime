@@ -105,8 +105,7 @@ cmake --preset windows-prebuilt-release-msvc-viewer
 cmake --build --preset windows-prebuilt-release-msvc-viewer
 
 # Watch the full arm at 60 Hz with timing + muscle overlays:
-build/windows-prebuilt-release-msvc-viewer/bin/biomech_viewer.exe `
-    --model-package models/packaged/myoArm --render-hz 60 --overlay timing,muscle
+build/windows-prebuilt-release-msvc-viewer/bin/biomech_viewer.exe --model-package models/packaged/myoArm --render-hz 60 --overlay timing,muscle
 
 # Record a pulse, then replay it deterministically and check bit-exactness:
 biomech_replay.exe --model-package models/packaged/myoElbow `

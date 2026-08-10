@@ -83,6 +83,15 @@ public:
     // (the cached BioMeshGeom vector and mjModel), valid until destruction.
     int mesh_geometry(BioMeshGeometry& out);
 
+    // External kinematic fit (ABI minor 7). fit_observations runs the pure solve on
+    // the Simulator's fit scratch (under sim_mutex_, live state untouched) and
+    // returns an owned candidate tagged with this runtime + the current model
+    // generation. apply_fit_candidate validates ownership/generation/freshness and
+    // stages the candidate's qpos for the next frame boundary. Both take sim_mutex_.
+    int fit_observations(const BioObservationBatch* batch, const BioFitOptions* options,
+                         BioFitCandidate** out_candidate, BioFitDiagnostics* out_diagnostics);
+    int apply_fit_candidate(BioFitCandidate* candidate, uint32_t joint_limit_policy);
+
 private:
     Runtime() = default;
     void sim_loop();
@@ -102,6 +111,10 @@ private:
     uint32_t channel_count_ = 0;
     uint32_t spindle_count_ = 0; // fusimotor channel count (== spindle muscles)
     uint64_t fusimotor_seq_ = 0; // monotonic tag for fusimotor ring pushes
+    // Model generation for external-kinematic-fit candidate freshness (ABI minor 7):
+    // starts at 1 and increments on every reset / restore, so a candidate computed
+    // against an older configuration is rejected as stale on apply.
+    uint64_t model_generation_ = 1;
 
     std::thread sim_thread_;
     std::atomic<bool> running_{false};

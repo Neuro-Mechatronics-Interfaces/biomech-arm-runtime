@@ -65,6 +65,18 @@ target_include_directories(test_static_optimization PRIVATE
     ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/include)
 add_test(NAME static_optimization COMMAND test_static_optimization)
 
+# External kinematic-fit kernel (ABI minor 7): the pure pinhole-projection +
+# damped Gauss-Newton step behind bio_fit_observations. Pure math (no MuJoCo) --
+# the mj_jacSite/mj_jac assembly + joint-limit projection need a MuJoCo build to
+# verify (test_kinematic_fit_abi below), but the kernel is tested here on synthetic
+# world/image points in the MuJoCo-free CI gate.
+add_executable(test_kinematic_fit
+    inverse/test_kinematic_fit.cpp
+    ${CMAKE_SOURCE_DIR}/src/inverse/kinematic_fit.cpp)
+target_include_directories(test_kinematic_fit PRIVATE
+    ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME kinematic_fit COMMAND test_kinematic_fit)
+
 # Active biomechanical regression (Phase 3F): run the native lockstep physcheck
 # on a packaged model when it is present (packaged models are gitignored and
 # regenerated, so this is conditional rather than a hard dependency). Verified
@@ -106,6 +118,21 @@ if(EXISTS ${_hand_xml} AND NOT BIOMECH_TRANSPORT_TESTS_ONLY)
     target_link_libraries(test_mesh_and_body_pose PRIVATE biomech::biomech)
     biomech_copy_mujoco_runtime(test_mesh_and_body_pose)
     add_test(NAME mesh_and_body_pose COMMAND test_mesh_and_body_pose ${_hand_xml})
+endif()
+
+# External kinematic fit end-to-end (ABI minor 7): exercises the full C ABI
+# (bio_fit_observations / bio_apply_fit_candidate) against a real packaged model --
+# wired to myoElbow, whose r_elbow_flex is a limited hinge, so the joint-limit
+# reject/clamp path is covered. Conditional on the myoElbow package (packages are
+# gitignored / regenerated) and a non-transport-only build with the library.
+set(_elbow_xml_fit ${CMAKE_SOURCE_DIR}/models/packaged/myoElbow/model/model.xml)
+if(EXISTS ${_elbow_xml_fit} AND NOT BIOMECH_TRANSPORT_TESTS_ONLY)
+    add_executable(test_kinematic_fit_abi api/test_kinematic_fit_abi.cpp)
+    target_include_directories(test_kinematic_fit_abi PRIVATE
+        ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/include)
+    target_link_libraries(test_kinematic_fit_abi PRIVATE biomech::biomech)
+    biomech_copy_mujoco_runtime(test_kinematic_fit_abi)
+    add_test(NAME kinematic_fit_abi COMMAND test_kinematic_fit_abi ${_elbow_xml_fit})
 endif()
 
 # Additional test groups (api/physics/performance/replay) that exercise the full

@@ -46,7 +46,7 @@ extern "C" {
  * Versioning
  * -------------------------------------------------------------------------- */
 #define BIOMECH_ABI_VERSION_MAJOR 0
-#define BIOMECH_ABI_VERSION_MINOR 6
+#define BIOMECH_ABI_VERSION_MINOR 7
 #define BIOMECH_ABI_VERSION_PATCH 0
 
 /* Returns the ABI version the loaded library was built with, packed as
@@ -606,6 +606,224 @@ typedef struct BioMeshGeometry {
  * hold BioMeshGeometry. A model with no render mesh geoms yields geom_count 0 and
  * a NULL geoms pointer, still returning BIO_OK. */
 BIOMECH_API int bio_get_mesh_geometry(BioHandle* h, BioMeshGeometry* out);
+
+/* --------------------------------------------------------------------------
+ * External kinematic fit (ABI minor 7).
+ *
+ * A generic surface for registering the model to EXTERNAL kinematic evidence --
+ * camera hand/arm landmarks, a motion-capture rig, or any other source that can
+ * report where named model sites/bodies are in space. It is deliberately free of
+ * any tracker-specific vocabulary: the runtime never learns what produced the
+ * points, only which manifest site/body each one observes.
+ *
+ * Two-phase, control-plane discipline (like the inverse solves and reset):
+ *   1. bio_fit_observations  -- a PURE, side-effect-free computation. It runs a
+ *      bounded, deterministic damped Gauss-Newton solve on a SCRATCH mjData
+ *      (never the live integration state) starting from the current live qpos,
+ *      and returns an OWNED candidate (proposed generalized position) plus
+ *      diagnostics. It does NOT change what the simulation is doing.
+ *   2. bio_apply_fit_candidate -- STAGES an already-computed candidate. The
+ *      simulation thread (sole owner/writer of authoritative mjData) consumes it
+ *      at the next 10 ms / 100 Hz frame boundary (bio_step_frame while paused, or
+ *      the real-time loop while running). The candidate is validated against the
+ *      model generation and freshness first; nothing is applied on the caller /
+ *      JNI thread.
+ *
+ * Neither call blocks the real-time loop beyond briefly taking the same
+ * sim-mutex as bio_reset; no optimizer, allocation-heavy, logging, file, UI or
+ * JNI-callback work ever runs on the simulation thread.
+ *
+ * IDENTIFIER RESOLUTION. Every observation names a target by its manifest id:
+ * BIO_OBS_TARGET_SITE resolves target_id against the manifest "sites"[].index
+ * list; BIO_OBS_TARGET_BODY against "bodies"[].index. Read bio_get_manifest once
+ * at load, map your landmark names to those ids, and pass the ids here. Unknown,
+ * out-of-range, non-finite or mixed-space input is rejected deterministically
+ * (BIO_ERR_INVALID_ARGUMENT) before any solve, and the manifest advertises this
+ * capability under its "kinematic_fit" section.
+ *
+ * MEMORY OWNERSHIP OF INPUTS. Every array reachable from a BioObservationBatch
+ * (the observations and the optional camera metadata) is BORROWED for the
+ * duration of the bio_fit_observations call ONLY. The runtime copies whatever it
+ * needs before returning, so the caller may free or reuse those buffers the
+ * instant the call returns. The returned candidate owns its own storage.
+ * -------------------------------------------------------------------------- */
+
+/* The coordinate space a whole observation batch is expressed in. All points in
+ * one batch share a single space (mixing is rejected). */
+typedef enum BioObservationSpace {
+    /* 2D image points, in PIXELS. Origin at the top-left of the image, +u to the
+     * right, +v DOWN (the usual image convention). Requires camera metadata: the
+     * point is compared to the pinhole projection of the model site/body. Only
+     * point[0] (u) and point[1] (v) are read; point[2] is ignored. */
+    BIO_OBS_SPACE_IMAGE_2D = 0,
+    /* 3D world points, in METRES, in the SAME right-handed world frame as
+     * BioStateFrame.site_pose / body_pose (MuJoCo world frame). Compared directly
+     * to the model site/body world position. Camera metadata is ignored. */
+    BIO_OBS_SPACE_WORLD_3D = 1
+} BioObservationSpace;
+
+/* Which kind of model feature an observation names. */
+typedef enum BioObservationTarget {
+    BIO_OBS_TARGET_SITE = 0, /* target_id is a manifest "sites"[].index  */
+    BIO_OBS_TARGET_BODY = 1  /* target_id is a manifest "bodies"[].index */
+} BioObservationTarget;
+
+/* What bio_apply_fit_candidate does when the candidate's proposed posture would
+ * exceed a joint's model range. The fit ALWAYS solves within the joint limits, so
+ * a candidate qpos is never itself out of range; this policy governs a candidate
+ * whose fit SATURATED a limit (BioFitDiagnostics.clamped_joint_count > 0), i.e.
+ * the observations implied a posture the model cannot reach. */
+typedef enum BioFitJointLimitPolicy {
+    BIO_FIT_LIMIT_CLAMP  = 0, /* default: apply the limit-respecting candidate as-is */
+    BIO_FIT_LIMIT_REJECT = 1  /* refuse to stage a candidate that hit any joint limit */
+} BioFitJointLimitPolicy;
+
+/* One external observation of a single model site/body. Fixed layout (no
+ * struct_size): it is an array element, frozen for this ABI major like
+ * BioMeshGeom. */
+typedef struct BioObservation {
+    uint32_t target_type;  /* BioObservationTarget                                  */
+    uint32_t target_id;    /* manifest site or body index (see target_type)         */
+    /* Observed coordinates. IMAGE_2D: (u, v, unused) in pixels. WORLD_3D: (x, y, z)
+     * in metres, world frame. Must be finite (per the active components). */
+    float    point[3];
+    /* Detection confidence, normally [0,1]. A point with confidence <= 0 is COUNTED
+     * (rejected_count) but contributes nothing to the solve. Larger confidence
+     * weights a point more heavily in the least-squares objective. */
+    float    confidence;
+} BioObservation;
+
+/* Pinhole camera metadata for an IMAGE_2D batch (ignored for WORLD_3D). Defines
+ * the transform from the model world frame to pixels. Set struct_size to sizeof.
+ *
+ * Intrinsics are the standard pinhole parameters in PIXELS. Extrinsics give the
+ * WORLD -> CAMERA rigid transform: for a world point Xw, the camera-frame point is
+ *   Xc = R(cam_from_world_quat) * Xw + cam_from_world_pos
+ * with the camera looking down +Z_cam (OpenCV convention). A model point projects
+ * to a pixel only when Xc.z > 0 (in front of the camera):
+ *   u = fx * Xc.x / Xc.z + cx ,   v = fy * Xc.y / Xc.z + cy .
+ * cam_from_world_quat is (w,x,y,z) and need not be normalized (it is normalized
+ * internally). image_width/height are the pixel dimensions the (u,v) live in and
+ * are informational (points outside them are still used). */
+typedef struct BioCameraMetadata {
+    uint32_t struct_size;          /* set by caller to sizeof(BioCameraMetadata) */
+    uint32_t image_width;          /* pixels (informational)                     */
+    uint32_t image_height;         /* pixels (informational)                     */
+    uint32_t _pad;
+    double   fx, fy, cx, cy;       /* pinhole intrinsics, pixels                 */
+    double   cam_from_world_quat[4]; /* world->camera rotation, (w,x,y,z)        */
+    double   cam_from_world_pos[3];  /* world->camera translation, metres        */
+} BioCameraMetadata;
+
+/* A batch of observations submitted to bio_fit_observations. Set struct_size to
+ * sizeof. All arrays are BORROWED for the call only (see the section header). */
+typedef struct BioObservationBatch {
+    uint32_t struct_size;          /* set by caller to sizeof(BioObservationBatch) */
+    uint32_t space;                /* BioObservationSpace; one space per batch     */
+    /* Upstream capture time in nanoseconds (the tracker's clock). Recorded in the
+     * candidate diagnostics as the age basis for downstream staleness policy; the
+     * runtime does not itself reject on capture_time. */
+    int64_t  capture_time_ns;
+    uint32_t observation_count;    /* number of BioObservation entries             */
+    uint32_t _pad;
+    const BioObservation* observations; /* observation_count entries (borrowed)    */
+    /* Required and non-NULL for IMAGE_2D; ignored (may be NULL) for WORLD_3D. */
+    const BioCameraMetadata* camera;
+} BioObservationBatch;
+
+/* Tuning for the bounded Gauss-Newton solve. Set struct_size to sizeof; pass NULL
+ * to bio_fit_observations for all-defaults. Every field 0 selects its default, so
+ * a zeroed struct is the default configuration. */
+typedef struct BioFitOptions {
+    uint32_t struct_size;      /* set by caller to sizeof(BioFitOptions)          */
+    uint32_t max_iterations;   /* bounded GN steps; 0 => default 16               */
+    double   damping;          /* Marquardt damping factor (relative); 0 => 1e-3  */
+    double   convergence_eps;  /* stop when max|dq| < eps (rad/m); 0 => 1e-6      */
+    uint32_t reserved[2];      /* must be zeroed                                   */
+} BioFitOptions;
+
+/* Diagnostics filled by bio_fit_observations (and readable from the candidate).
+ * Set struct_size to sizeof before the call. Residuals are in the batch's native
+ * units (PIXELS for IMAGE_2D, METRES for WORLD_3D), confidence-weighted RMS across
+ * all matched points and coordinates, so before/after are directly comparable and
+ * (before - after) is the fit's improvement. */
+typedef struct BioFitDiagnostics {
+    uint32_t struct_size;          /* set by caller to sizeof(BioFitDiagnostics)   */
+    uint32_t space;                /* echoes the batch space                       */
+    uint32_t observation_count;    /* points supplied                              */
+    uint32_t matched_count;        /* points resolved to a valid id, confidence>0  */
+    uint32_t rejected_count;       /* points dropped (bad id / non-finite / conf<=0)*/
+    uint32_t iterations;           /* GN iterations actually performed             */
+    uint32_t clamped_joint_count;  /* limited joints held at a range endpoint      */
+    uint32_t converged;            /* 1 if max|dq| fell below eps before max_iter  */
+    double   residual_rms_before;  /* weighted RMS at the base (live) state        */
+    double   residual_rms_after;   /* weighted RMS at the candidate state          */
+    double   max_abs_dq;           /* largest per-DOF change base->candidate        */
+    int64_t  capture_time_ns;      /* batch capture time (downstream age basis)    */
+    int64_t  base_sim_time_ns;     /* sim_time_ns of the state the fit started from */
+    uint64_t model_generation;     /* generation the candidate is bound to         */
+} BioFitDiagnostics;
+
+/* Opaque, owned fit candidate. Returned by bio_fit_observations; freed by
+ * bio_fit_candidate_destroy. It carries the proposed generalized position and the
+ * diagnostics, and is bound to the runtime instance and model generation it was
+ * computed against. */
+typedef struct BioFitCandidate BioFitCandidate;
+
+/* Compute a fit candidate from an observation batch. PURE: runs on a scratch
+ * mjData and does NOT mutate the live simulation state or the lock-free rings
+ * (it briefly takes the sim mutex, like bio_reset). On success writes an owned
+ * candidate to *out_candidate (caller destroys it with bio_fit_candidate_destroy)
+ * and, if out_diagnostics is non-NULL and large enough, fills it.
+ *
+ * Returns BIO_OK, or BIO_ERR_INVALID_ARGUMENT for a bad handle/struct_size, a
+ * malformed batch (NULL/short observations, IMAGE_2D without camera, non-finite
+ * camera params), an unknown/out-of-range/mixed target, or zero matched points.
+ * out_diagnostics is still populated (matched_count etc.) on a rejected batch
+ * where possible, and *out_candidate is set to NULL on any error. */
+BIOMECH_API int bio_fit_observations(BioHandle* h, const BioObservationBatch* batch,
+                                     const BioFitOptions* options,
+                                     BioFitCandidate** out_candidate,
+                                     BioFitDiagnostics* out_diagnostics);
+
+/* Copy the candidate's proposed generalized position into out_qpos (length nq ==
+ * manifest counts.nq). Borrows nothing; the values are copied. Returns BIO_OK or
+ * BIO_ERR_INVALID_ARGUMENT (NULL / nq mismatch). */
+BIOMECH_API int bio_fit_candidate_get_qpos(const BioFitCandidate* candidate,
+                                           double* out_qpos, uint32_t nq);
+
+/* Copy the candidate's diagnostics into *out_diagnostics (set its struct_size
+ * first). Returns BIO_OK or BIO_ERR_INVALID_ARGUMENT. */
+BIOMECH_API int bio_fit_candidate_get_diagnostics(const BioFitCandidate* candidate,
+                                                  BioFitDiagnostics* out_diagnostics);
+
+/* Stage a candidate to be applied at the next 100 Hz simulation boundary. Does
+ * NOT write mjData on the calling thread: it copies the proposed qpos under the
+ * sim mutex and the simulation thread applies it before the next frame's step
+ * (or the next bio_step_frame while paused). The candidate must belong to THIS
+ * handle and match the current model generation, and must not already have been
+ * applied.
+ *
+ * joint_limit_policy is a BioFitJointLimitPolicy. The staged qpos always respects
+ * the model joint limits (the fit solved within them); BIO_FIT_LIMIT_REJECT
+ * additionally refuses a candidate whose fit saturated a limit
+ * (clamped_joint_count > 0), returning BIO_ERR_INFEASIBLE without staging.
+ *
+ * If several candidates are staged before a boundary, LATEST-WINS: the most
+ * recent successful stage is the one applied; earlier un-consumed stages are
+ * discarded. A pending stage is also discarded by bio_reset / bio_restore_state.
+ *
+ * Returns BIO_OK (staged; the candidate is marked consumed), BIO_ERR_STALE_FRAME
+ * (foreign handle, stale generation, or already consumed), BIO_ERR_INFEASIBLE
+ * (BIO_FIT_LIMIT_REJECT and the fit hit a joint limit), or
+ * BIO_ERR_INVALID_ARGUMENT. */
+BIOMECH_API int bio_apply_fit_candidate(BioHandle* h, BioFitCandidate* candidate,
+                                        uint32_t joint_limit_policy);
+
+/* Destroy a fit candidate and free its storage. Safe with NULL. A candidate that
+ * was successfully applied has already had its qpos copied into the runtime, so it
+ * may be destroyed immediately after bio_apply_fit_candidate returns BIO_OK. */
+BIOMECH_API void bio_fit_candidate_destroy(BioFitCandidate* candidate);
 
 /* Stop the simulation thread (if any), free mjData/mjModel, and destroy the
  * handle. Safe to call with NULL. */

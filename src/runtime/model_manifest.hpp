@@ -34,10 +34,11 @@ struct ModelManifestOptions {
     int fusimotor_mode = -1;
 };
 
-// Serialize the model manifest (schema_version 2) as UTF-8 JSON. Includes counts,
+// Serialize the model manifest (schema_version 3) as UTF-8 JSON. Includes counts,
 // activation channels with muscle/activation-state detection, joints, tendons,
-// sensors, sites, and the state-field dictionary. Index-to-name mappings are
-// stable and dense (MuJoCo id order).
+// sensors, sites, bodies, scene primitives, the afferent block, the external
+// kinematic-fit capability descriptor (schema 3, ABI minor 7), and the state-field
+// dictionary. Index-to-name mappings are stable and dense (MuJoCo id order).
 std::string build_model_manifest_json(const mjModel* m, const ModelManifestOptions& opt);
 
 } // namespace biomech::runtime

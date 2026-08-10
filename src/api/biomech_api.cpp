@@ -6,6 +6,7 @@
 #include <new>
 #include <string>
 
+#include "runtime/fit_candidate.hpp"
 #include "runtime/runtime.hpp"
 
 using biomech::runtime::Runtime;
@@ -184,6 +185,53 @@ BIOMECH_API int bio_bias_force(BioHandle* h, const double* qpos, uint32_t nq,
 BIOMECH_API int bio_get_mesh_geometry(BioHandle* h, BioMeshGeometry* out) {
     if (!h || !out) return BIO_ERR_INVALID_ARGUMENT;
     return h->rt->mesh_geometry(*out);
+}
+
+// --- External kinematic fit (ABI minor 7) ----------------------------------
+
+BIOMECH_API int bio_fit_observations(BioHandle* h, const BioObservationBatch* batch,
+                                     const BioFitOptions* options,
+                                     BioFitCandidate** out_candidate,
+                                     BioFitDiagnostics* out_diagnostics) {
+    if (out_candidate) *out_candidate = nullptr;
+    if (!h || !batch || !out_candidate) return BIO_ERR_INVALID_ARGUMENT;
+    try {
+        return h->rt->fit_observations(batch, options, out_candidate, out_diagnostics);
+    } catch (...) {
+        return BIO_ERR_INTERNAL;
+    }
+}
+
+BIOMECH_API int bio_fit_candidate_get_qpos(const BioFitCandidate* candidate,
+                                           double* out_qpos, uint32_t nq) {
+    if (!candidate || !out_qpos) return BIO_ERR_INVALID_ARGUMENT;
+    if (nq != static_cast<uint32_t>(candidate->qpos.size())) return BIO_ERR_INVALID_ARGUMENT;
+    std::memcpy(out_qpos, candidate->qpos.data(), sizeof(double) * nq);
+    return BIO_OK;
+}
+
+BIOMECH_API int bio_fit_candidate_get_diagnostics(const BioFitCandidate* candidate,
+                                                  BioFitDiagnostics* out_diagnostics) {
+    if (!candidate || !out_diagnostics) return BIO_ERR_INVALID_ARGUMENT;
+    if (out_diagnostics->struct_size < sizeof(BioFitDiagnostics)) return BIO_ERR_INVALID_ARGUMENT;
+    const uint32_t keep = out_diagnostics->struct_size;
+    *out_diagnostics = candidate->diag;
+    out_diagnostics->struct_size = keep;
+    return BIO_OK;
+}
+
+BIOMECH_API int bio_apply_fit_candidate(BioHandle* h, BioFitCandidate* candidate,
+                                        uint32_t joint_limit_policy) {
+    if (!h || !candidate) return BIO_ERR_INVALID_ARGUMENT;
+    try {
+        return h->rt->apply_fit_candidate(candidate, joint_limit_policy);
+    } catch (...) {
+        return BIO_ERR_INTERNAL;
+    }
+}
+
+BIOMECH_API void bio_fit_candidate_destroy(BioFitCandidate* candidate) {
+    delete candidate; // safe with NULL
 }
 
 BIOMECH_API void bio_destroy(BioHandle* h) {

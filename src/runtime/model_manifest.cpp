@@ -66,7 +66,7 @@ std::string build_model_manifest_json(const mjModel* m, const ModelManifestOptio
 
     std::ostringstream j;
     j << "{\n";
-    j << "  \"schema_version\": 2,\n";
+    j << "  \"schema_version\": 3,\n";
     j << "  \"model_id\": \"" << esc(opt.model_id) << "\",\n";
     j << "  \"model_display_name\": \"" << esc(display) << "\",\n";
     j << "  \"model_hash\": \"" << esc(opt.model_hash) << "\",\n";
@@ -274,6 +274,25 @@ std::string build_model_manifest_json(const mjModel* m, const ModelManifestOptio
         }
         j << "\n    ]\n  },\n";
     }
+
+    // External kinematic fit capability (ABI minor 7, schema 3). Advertises that the
+    // runtime accepts bio_fit_observations batches and how their identifiers/frames
+    // are interpreted. Observations resolve target ids against the "sites" and
+    // "bodies" lists above; no new id space is introduced. Purely descriptive --
+    // the authoritative id lists are still "sites"/"bodies".
+    j << "  \"kinematic_fit\": {\n"
+      << "    \"observation_spaces\": [\"IMAGE_2D\", \"WORLD_3D\"],\n"
+      << "    \"observation_targets\": [\"SITE\", \"BODY\"],\n"
+      << "    \"joint_limit_policies\": [\"CLAMP\", \"REJECT\"],\n"
+      << "    \"world_3d\": {\"units\": \"m\", \"reference_frame\": \"world\", "
+         "\"handedness\": \"right\", \"note\": \"same world frame as site_pose/body_pose\"},\n"
+      << "    \"image_2d\": {\"units\": \"pixels\", \"origin\": \"top_left\", "
+         "\"axes\": \"u_right_v_down\", \"camera_model\": \"pinhole_opencv\", "
+         "\"extrinsics\": \"world_to_camera\", \"projection\": "
+         "\"u=fx*Xc/Zc+cx, v=fy*Yc/Zc+cy (Zc>0)\"},\n"
+      << "    \"applies_to\": \"qpos\", \"apply_boundary_hz\": 100, "
+         "\"apply_multiplicity\": \"latest_wins\"\n"
+      << "  },\n";
 
     // State-field dictionary (see docs/state_fields.md).
     j << "  \"state_fields\": [";

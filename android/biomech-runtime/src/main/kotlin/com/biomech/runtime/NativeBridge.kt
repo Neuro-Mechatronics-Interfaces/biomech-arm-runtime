@@ -108,6 +108,38 @@ internal object NativeBridge {
     ): Int
 
     external fun biasForce(handle: Long, qpos: DoubleArray, outQfrc: DoubleArray): Int
+
+    // External kinematic fit (ABI minor 7). fitObservations returns the OWNED native
+    // candidate handle (0 on error) and copies diagnostics + the proposed qpos into
+    // the caller arrays. Observations are passed as dependency-light parallel arrays
+    // (no vision/MediaPipe type crosses JNI): targetTypes/targetIds (length n),
+    // points (3*n), confidences (n). camera (length 11 [fx,fy,cx,cy, qw,qx,qy,qz,
+    // tx,ty,tz]) is null for WORLD_3D. outDiagLong>=10, outDiagDouble>=3, outQpos=nq,
+    // outStatus>=1 (the raw BioStatus). applyFitCandidate stages a candidate;
+    // fitCandidateDestroy frees it.
+    external fun fitObservations(
+        handle: Long,
+        space: Int,
+        captureTimeNs: Long,
+        targetTypes: IntArray,
+        targetIds: IntArray,
+        points: FloatArray,
+        confidences: FloatArray,
+        camera: DoubleArray?,
+        imageWidth: Int,
+        imageHeight: Int,
+        maxIterations: Int,
+        damping: Double,
+        convergenceEps: Double,
+        outDiagLong: LongArray,
+        outDiagDouble: DoubleArray,
+        outQpos: DoubleArray,
+        outStatus: IntArray,
+    ): Long
+
+    external fun applyFitCandidate(handle: Long, candidatePtr: Long, jointLimitPolicy: Int): Int
+    external fun fitCandidateDestroy(candidatePtr: Long)
+
     external fun reset(
         handle: Long,
         useKeyframe: Boolean,
