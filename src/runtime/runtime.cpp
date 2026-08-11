@@ -9,6 +9,7 @@
 
 #include "runtime/fit_candidate.hpp"
 #include "runtime/manifest.hpp"
+#include "runtime/model_manifest.hpp"
 #include "windows/hires_clock.hpp"
 
 namespace biomech::runtime {
@@ -545,6 +546,49 @@ int Runtime::mesh_geometry(BioMeshGeometry& out) {
     if (!mesh_geoms_built_) build_mesh_geometry_locked();
     out.geom_count = static_cast<uint32_t>(mesh_geoms_.size());
     out.geoms = mesh_geoms_.empty() ? nullptr : mesh_geoms_.data();
+    return BIO_OK;
+}
+
+void Runtime::build_muscle_viz_geometry_locked() {
+    const MuscleVizModelData data = build_muscle_viz_geometry(model_->handle());
+    muscle_viz_channel_fingerprint_ = data.channel_fingerprint;
+    muscle_viz_points_.clear();
+    muscle_viz_geometries_.clear();
+    size_t point_count = 0;
+    for (const auto& geometry : data.geometries) point_count += geometry.points.size();
+    muscle_viz_points_.reserve(point_count);
+    muscle_viz_geometries_.reserve(data.geometries.size());
+    for (const auto& geometry : data.geometries) {
+        const size_t point_start = muscle_viz_points_.size();
+        for (const auto& point : geometry.points) {
+            BioMuscleVizPoint out{};
+            out.body_index = point.body_index;
+            out.kind = point.kind;
+            out.source_type = point.source_type;
+            out.source_index = point.source_index;
+            out.local_pos[0] = point.local_pos[0];
+            out.local_pos[1] = point.local_pos[1];
+            out.local_pos[2] = point.local_pos[2];
+            muscle_viz_points_.push_back(out);
+        }
+        BioMuscleVizGeom out{};
+        out.channel_index = geometry.channel_index;
+        out.tendon_index = geometry.tendon_index;
+        out.provenance_flags = geometry.provenance_flags;
+        out.point_count = static_cast<uint32_t>(geometry.points.size());
+        out.points = muscle_viz_points_.data() + point_start;
+        muscle_viz_geometries_.push_back(out);
+    }
+    muscle_viz_built_ = true;
+}
+
+int Runtime::muscle_viz_geometry(BioMuscleVizGeometry& out) {
+    if (out.struct_size < sizeof(BioMuscleVizGeometry)) return BIO_ERR_INVALID_ARGUMENT;
+    std::lock_guard<std::mutex> lk(sim_mutex_);
+    if (!muscle_viz_built_) build_muscle_viz_geometry_locked();
+    out.geometry_count = static_cast<uint32_t>(muscle_viz_geometries_.size());
+    out.geometries = muscle_viz_geometries_.empty() ? nullptr : muscle_viz_geometries_.data();
+    out.channel_fingerprint = muscle_viz_channel_fingerprint_.c_str();
     return BIO_OK;
 }
 

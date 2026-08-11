@@ -68,6 +68,14 @@ internal object NativeBridge {
     external fun meshGeomInfo(handle: Long, index: Int, meta: IntArray, xform: DoubleArray): Int
     external fun meshGeomData(handle: Long, index: Int, vertices: FloatArray, indices: IntArray): Int
 
+    // Muscle activation visualization geometry (ABI minor 9). meta is
+    // [channelIndex, tendonIndex, provenanceFlags, pointCount]; data is seven
+    // doubles per point: body, kind, sourceType, sourceIndex, local xyz.
+    external fun muscleVizGeomCount(handle: Long): Int
+    external fun muscleVizGeomInfo(handle: Long, index: Int, meta: IntArray): Int
+    external fun muscleVizGeomData(handle: Long, index: Int, data: DoubleArray): Int
+    external fun muscleVizChannelFingerprint(handle: Long): String
+
     external fun stepFrame(handle: Long, frames: Int): Int
 
     // Extrinsic forces / scene / gravity (ABI minor 3).

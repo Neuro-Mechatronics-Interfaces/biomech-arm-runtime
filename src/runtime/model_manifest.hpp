@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 struct mjModel_;
 typedef struct mjModel_ mjModel;
@@ -33,6 +34,38 @@ struct ModelManifestOptions {
     // configured mode so consumers know whether afferent_ia is live.
     int fusimotor_mode = -1;
 };
+
+// Stable, load-time visualization description derived from MuJoCo's actuator
+// transmission and spatial-tendon path. Points remain in their owning body's
+// local frame; consumers compose them with body_pose every frame. A path is
+// omitted when the model does not provide at least two spatial anchors.
+struct MuscleVizPointDesc {
+    uint32_t body_index = 0;
+    uint32_t kind = 0;  // 0 proximal, 1 distal, 2 path, 3 wrap
+    uint32_t source_type = 0;  // 0 site, 1 wrapping geom
+    uint32_t source_index = 0;
+    double local_pos[3] = {0.0, 0.0, 0.0};
+};
+
+struct MuscleVizGeometryDesc {
+    uint32_t channel_index = 0;
+    int32_t tendon_index = -1;
+    uint32_t provenance_flags = 0;  // bit 0: sites, bit 1: wrapping geoms
+    std::vector<MuscleVizPointDesc> points;
+};
+
+struct MuscleVizModelData {
+    std::string channel_fingerprint;
+    std::vector<MuscleVizGeometryDesc> geometries;
+    std::vector<uint32_t> omitted_channels;
+};
+
+constexpr uint32_t kMaxMuscleVizPointsPerPath = 64;
+
+// Resolve the geometry contract once from the immutable compiled model. This is
+// shared by the runtime and model_probe so package manifests and AAR consumers
+// receive identical channel identity and point data.
+MuscleVizModelData build_muscle_viz_geometry(const mjModel* m);
 
 // Serialize the model manifest (schema_version 4) as UTF-8 JSON. Includes counts,
 // activation channels with muscle/activation-state detection, joints, tendons,

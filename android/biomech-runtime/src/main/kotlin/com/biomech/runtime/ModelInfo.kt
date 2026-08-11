@@ -86,6 +86,12 @@ data class ModelInfo(
     val substepsPerFrame: Int,
     val channels: List<ActivationChannel>,
     val outputProfiles: List<String>,
+    /** FNV-1a identity of dense actuator index/name ordering. */
+    val channelFingerprint: String = "",
+    /** Load-time, body-local muscle/tendon paths; absent channels are omitted. */
+    val muscleVizGeometry: List<MuscleVizGeometry> = emptyList(),
+    /** Explicitly omitted channel indices from the runtime manifest. */
+    val muscleVizOmittedChannels: List<Int> = emptyList(),
     /** Model joints (manifest `joints` list), for building inverse-activation targets. */
     val joints: List<JointInfo> = emptyList(),
     /** Model bodies (manifest `bodies` list); index-aligned to [BiomechState.bodyPose]. */

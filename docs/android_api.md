@@ -29,7 +29,8 @@ rt.close()
 | `saveState(): ByteArray` / `restoreState(blob)` | Versioned save/restore (hash + MuJoCo-version checked natively). |
 | `startRecording(path, recordApplied=true)` / `stopRecording()` | Record submitted frames to a `.bactr` file. |
 | `close()` | Stop the sim thread, free MuJoCo, invalidate the handle. Idempotent. |
-| `modelInfo: ModelInfo` | Populated by `load`. |
+| `modelInfo: ModelInfo` | Populated by `load`, including the channel fingerprint and load-time muscle visualization paths. |
+| `muscleVizGeometry(): List<MuscleVizGeometry>` | Body-local anatomical paths keyed by activation channel; resolved once at load. |
 | companion `nativeAbiVersion()`, `nativeBuildString()` | Diagnostics. |
 
 ### Threading & lifecycle
@@ -59,6 +60,9 @@ outputProfiles: List<String>
 channelIndex(name): Int
 jointIndex(name): Int               // MuJoCo joint id for a manifest joint name, or -1
 bodyIndex(name): Int                // MuJoCo body id for a manifest body name, or -1
+channelFingerprint: String          // dense actuator index/name identity
+muscleVizGeometry: List<MuscleVizGeometry> // omitted channels have no entry
+muscleVizOmittedChannels: List<Int>        // explicit manifest omissions
 ```
 
 `channels` order **is** the activation vector order: `activation[i]` drives `channels[i]`. Verified models: `myoElbow` 1/1/6/6, `myoHand` 23/23/39/39, `myoArm` 38/38/63/63, all at 2 ms timestep / 10 ms interval / 5 substeps.
@@ -83,6 +87,18 @@ hasNonFiniteState(): Boolean
 ```
 
 Site arrays are already profile-filtered. Units/frames follow [docs/state_fields.md](state_fields.md). `bodyPose` (px,py,pz, qw,qx,qy,qz per body, world frame) composes with `BiomechRuntime.meshGeometry()` — one `MeshGeom` (bodyIndex, localPos, localQuatWxyz, vertices, indices) per render mesh geom, resolved once at load — to draw per-bone meshes skinned to the live pose (ABI minor 6).
+
+`muscleVizGeometry()` is the corresponding load-time overlay contract (ABI minor
+9). Each path is keyed by `channelIndex`, contains at least proximal and distal
+points, and stores every point in its owning body's local frame. Compose each
+point with the matching seven-value `bodyPose` entry; do not infer coordinates
+from actuator names. The manifest records source sites/wrapping geoms, a stable
+channel fingerprint, and explicit omitted channel indices when the compiled model
+does not expose two stable Cartesian path points. The displayed drive is
+`BiomechState.ctrl` (`normalized_excitation`); `actuatorForce` remains a separate
+diagnostic. A renderer may smooth the drive and emit a bounded onset cue, but the
+cue is not a measured activation-propagation velocity and does not change model
+biomechanics.
 
 ## State-transfer contract (JNI)
 

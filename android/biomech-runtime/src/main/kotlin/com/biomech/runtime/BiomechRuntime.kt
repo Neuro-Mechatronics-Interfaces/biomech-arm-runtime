@@ -49,6 +49,9 @@ class BiomechRuntime : AutoCloseable {
     // Render mesh geometry (ABI minor 6), resolved once on first meshGeometry()
     // call and cached (the underlying model is immutable).
     @Volatile private var meshGeomCache: List<MeshGeom>? = null
+    // Muscle paths are resolved once at load; points are tiny compared with mesh
+    // data and are never allocated on the poll/render path.
+    @Volatile private var muscleVizCache: List<MuscleVizGeometry> = emptyList()
 
     val isLoaded: Boolean get() = handle != 0L && !closed
 
@@ -91,9 +94,20 @@ class BiomechRuntime : AutoCloseable {
         handle = h
 
         val info = ManifestParser.build(NativeBridge.manifestJson(h), pkgManifest)
-        modelInfo = info
+        val nativeFingerprint = NativeBridge.muscleVizChannelFingerprint(h)
+        if (info.channelFingerprint.isNotEmpty() && nativeFingerprint != info.channelFingerprint) {
+            NativeBridge.destroy(h)
+            handle = 0L
+            throw BiomechException(
+                BiomechException.Codes.INVALID_ARGUMENT,
+                "runtime/package muscle visualization channel fingerprint mismatch",
+            )
+        }
+        val muscleViz = readMuscleVizGeometry(h, info.channelCount)
+        muscleVizCache = muscleViz
+        modelInfo = info.copy(muscleVizGeometry = muscleViz)
         siteScratch = DoubleArray(info.nsite * 7)
-        info
+        modelInfo
     }
 
     // -------------------------------------------------------------------------
@@ -633,6 +647,50 @@ class BiomechRuntime : AutoCloseable {
                 list.also { meshGeomCache = it }
             }
         }
+    }
+
+    /**
+     * Return the load-time anatomical paths keyed by [MuscleVizGeometry.channelIndex].
+     * Each point is in its owning body's local frame and must be composed with the
+     * current [BiomechState.bodyPose]. A missing channel has no entry by design.
+     */
+    fun muscleVizGeometry(): List<MuscleVizGeometry> = muscleVizCache
+
+    private fun readMuscleVizGeometry(nativeHandle: Long, channelCount: Int): List<MuscleVizGeometry> {
+        val count = NativeBridge.muscleVizGeomCount(nativeHandle)
+        if (count <= 0) return emptyList()
+        val meta = IntArray(4)
+        val list = ArrayList<MuscleVizGeometry>(count)
+        val seen = HashSet<Int>()
+        for (i in 0 until count) {
+            val st = NativeBridge.muscleVizGeomInfo(nativeHandle, i, meta)
+            if (st != 0) throw BiomechException(st, "muscleVizGeomInfo[$i]")
+            val channel = meta[0]
+            require(channel in 0 until channelCount) { "muscle viz channel out of range: $channel" }
+            require(seen.add(channel)) { "duplicate muscle viz channel: $channel" }
+            val pointCount = meta[3]
+            require(pointCount in 2..MUSCLE_VIZ_MAX_POINTS_PER_PATH) {
+                "muscle viz path point count must be in 2..$MUSCLE_VIZ_MAX_POINTS_PER_PATH"
+            }
+            val raw = DoubleArray(pointCount * 7)
+            val ds = NativeBridge.muscleVizGeomData(nativeHandle, i, raw)
+            if (ds != 0) throw BiomechException(ds, "muscleVizGeomData[$i]")
+            val points = ArrayList<MuscleVizPoint>(pointCount)
+            for (p in 0 until pointCount) {
+                val base = p * 7
+                points += MuscleVizPoint(
+                    bodyIndex = raw[base].toInt(),
+                    kind = raw[base + 1].toInt(),
+                    sourceType = raw[base + 2].toInt(),
+                    sourceIndex = raw[base + 3].toInt(),
+                    localPosition = floatArrayOf(
+                        raw[base + 4].toFloat(), raw[base + 5].toFloat(), raw[base + 6].toFloat(),
+                    ),
+                )
+            }
+            list += MuscleVizGeometry(channel, meta[1], meta[2], points)
+        }
+        return list
     }
 
     // -------------------------------------------------------------------------

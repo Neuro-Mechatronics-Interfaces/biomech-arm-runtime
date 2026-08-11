@@ -46,7 +46,7 @@ extern "C" {
  * Versioning
  * -------------------------------------------------------------------------- */
 #define BIOMECH_ABI_VERSION_MAJOR 0
-#define BIOMECH_ABI_VERSION_MINOR 8
+#define BIOMECH_ABI_VERSION_MINOR 9
 #define BIOMECH_ABI_VERSION_PATCH 0
 
 /* Returns the ABI version the loaded library was built with, packed as
@@ -619,6 +619,55 @@ typedef struct BioMeshGeometry {
  * hold BioMeshGeometry. A model with no render mesh geoms yields geom_count 0 and
  * a NULL geoms pointer, still returning BIO_OK. */
 BIOMECH_API int bio_get_mesh_geometry(BioHandle* h, BioMeshGeometry* out);
+
+/* --------------------------------------------------------------------------
+ * Muscle activation visualization geometry (ABI minor 9).
+ *
+ * This is a load-time, additive description keyed by activation channel index.
+ * It is derived only from MuJoCo muscle transmissions and spatial-tendon sites
+ * or wrapping geoms. Every point is local to its owning body; combine it with
+ * the matching body_pose entry each frame. Channels without at least two stable
+ * Cartesian path points are omitted and listed in the manifest's
+ * muscle_viz_geometry.omitted_channel_indices array.
+ *
+ * The path is a visualization anchor contract, not a dynamic tendon solver.
+ * In particular, a rendered onset pulse must not be interpreted as measured
+ * propagation velocity.
+ */
+typedef enum BioMuscleVizPointKind {
+    BIO_MUSCLE_VIZ_PROXIMAL = 0,
+    BIO_MUSCLE_VIZ_DISTAL = 1,
+    BIO_MUSCLE_VIZ_PATH = 2,
+    BIO_MUSCLE_VIZ_WRAP = 3,
+} BioMuscleVizPointKind;
+
+typedef struct BioMuscleVizPoint {
+    uint32_t body_index;    /* index into BioStateFrame.body_pose              */
+    uint32_t kind;          /* BioMuscleVizPointKind                           */
+    uint32_t source_type;   /* 0 site, 1 wrapping geom                        */
+    uint32_t source_index;  /* MuJoCo site or geom id                         */
+    double local_pos[3];    /* owning-body-local metres                        */
+} BioMuscleVizPoint;
+
+typedef struct BioMuscleVizGeom {
+    uint32_t channel_index; /* activation_channels[index] / ctrl[index]        */
+    int32_t tendon_index;   /* MuJoCo tendon id                                */
+    uint32_t provenance_flags; /* bit 0 sites, bit 1 wrapping geoms             */
+    uint32_t point_count;
+    const BioMuscleVizPoint* points; /* borrowed until bio_destroy               */
+} BioMuscleVizGeom;
+
+typedef struct BioMuscleVizGeometry {
+    uint32_t struct_size;       /* set to sizeof(BioMuscleVizGeometry)           */
+    uint32_t geometry_count;
+    const BioMuscleVizGeom* geometries; /* borrowed until bio_destroy             */
+    const char* channel_fingerprint; /* 16 hex chars; borrowed until destroy      */
+} BioMuscleVizGeometry;
+
+/* Fill *out with the cached muscle visualization geometry. The result is stable
+ * for the model lifetime and safe to call repeatedly. A model with no eligible
+ * paths returns geometry_count == 0 and a non-NULL channel fingerprint. */
+BIOMECH_API int bio_get_muscle_viz_geometry(BioHandle* h, BioMuscleVizGeometry* out);
 
 /* --------------------------------------------------------------------------
  * External kinematic fit (ABI minor 7).

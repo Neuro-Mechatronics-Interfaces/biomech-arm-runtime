@@ -216,6 +216,11 @@ BIOMECH_API int bio_get_mesh_geometry(BioHandle* h, BioMeshGeometry* out) {
     return h->rt->mesh_geometry(*out);
 }
 
+BIOMECH_API int bio_get_muscle_viz_geometry(BioHandle* h, BioMuscleVizGeometry* out) {
+    if (!h || !out) return BIO_ERR_INVALID_ARGUMENT;
+    return h->rt->muscle_viz_geometry(*out);
+}
+
 // --- External kinematic fit (ABI minor 7) ----------------------------------
 
 BIOMECH_API int bio_fit_observations(BioHandle* h, const BioObservationBatch* batch,

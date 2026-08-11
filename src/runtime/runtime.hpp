@@ -90,6 +90,10 @@ class Runtime {
     // (the cached BioMeshGeom vector and mjModel), valid until destruction.
     int mesh_geometry(BioMeshGeometry& out);
 
+    // Muscle activation visualization geometry (ABI minor 9). Resolved once from
+    // spatial-tendon sites/wraps; point storage is handle-owned and immutable.
+    int muscle_viz_geometry(BioMuscleVizGeometry& out);
+
     // External kinematic fit (ABI minor 7). fit_observations runs the pure solve on
     // the Simulator's fit scratch (under sim_mutex_, live state untouched) and
     // returns an owned candidate tagged with this runtime + the current model
@@ -140,6 +144,12 @@ class Runtime {
     std::vector<BioMeshGeom> mesh_geoms_;
     bool mesh_geoms_built_ = false;
     void build_mesh_geometry_locked();  // requires sim_mutex_ held
+
+    std::vector<BioMuscleVizPoint> muscle_viz_points_;
+    std::vector<BioMuscleVizGeom> muscle_viz_geometries_;
+    std::string muscle_viz_channel_fingerprint_;
+    bool muscle_viz_built_ = false;
+    void build_muscle_viz_geometry_locked();  // requires sim_mutex_ held
 };
 
 }  // namespace biomech::runtime

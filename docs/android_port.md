@@ -146,8 +146,8 @@ The authoritative artifact is the packaged **XML** tree (`model/model.xml` + `in
 
 | Surface              | Version    | Compatibility rule                         |
 |----------------------|------------|--------------------------------------------|
-| Android library      | 0.8.0      | semver; consumer coordinate `local.biomech:biomech-runtime` |
-| C ABI                | 0.8.0 (major 0, minor 8) | `BIOMECH_ABI_VERSION_*`; additive within a major. Minor 8 adds buffered CMC activation trajectories (`bio_solve_cmc_trajectory`, see [`cmc_activation.md`](cmc_activation.md)) |
+| Android library      | 0.9.0      | semver; consumer coordinate `local.biomech:biomech-runtime` |
+| C ABI                | 0.9.0 (major 0, minor 9) | `BIOMECH_ABI_VERSION_*`; additive within a major. Minor 9 adds load-time body-local muscle visualization geometry (`bio_get_muscle_viz_geometry`) |
 | Model manifest schema| 4          | `schema_version` in `model_manifest.json`; schema 4 adds `cmc_activation_trajectory` while retaining schema 3 `kinematic_fit` |
 | `.bactr` schema      | 1          | `kSchemaVersion`; reader rejects other majors |
 | MuJoCo               | 3.2.6      | pinned; do not bump for the port           |

@@ -29,6 +29,63 @@ internal object ManifestParser {
             }
         }
 
+        val viz = mutableListOf<MuscleVizGeometry>()
+        val vizObj = rt.optJSONObject("muscle_viz_geometry")
+        val channelFingerprint = vizObj?.optString("channel_fingerprint", "") ?: ""
+        val omittedVizChannels = buildList {
+            val omitted = vizObj?.optJSONArray("omitted_channel_indices")
+            if (omitted != null) for (i in 0 until omitted.length()) {
+                val index = omitted.optInt(i, -1)
+                require(index in channels.indices) { "omitted muscle viz channel out of range: $index" }
+                add(index)
+            }
+        }
+        val vizArr = vizObj?.optJSONArray("geometries")
+        if (vizArr != null) {
+            val seen = HashSet<Int>()
+            for (i in 0 until vizArr.length()) {
+                val go = vizArr.getJSONObject(i)
+                val channelIndex = go.optInt("channel_index", -1)
+                require(channelIndex in channels.indices) {
+                    "muscle visualization channel index out of range: $channelIndex"
+                }
+                require(seen.add(channelIndex)) {
+                    "duplicate muscle visualization channel index: $channelIndex"
+                }
+                val points = mutableListOf<MuscleVizPoint>()
+                val pa = go.optJSONArray("points")
+                if (pa != null) {
+                    for (p in 0 until pa.length()) {
+                        val po = pa.getJSONObject(p)
+                        val xyz = po.optJSONArray("local_pos")
+                        require(xyz != null && xyz.length() >= 3) { "muscle viz point local_pos[3] required" }
+                        points += MuscleVizPoint(
+                            bodyIndex = po.optInt("body_index", -1),
+                            kind = po.optInt("kind", -1),
+                            sourceType = po.optInt("source_type", -1),
+                            sourceIndex = po.optInt("source_index", -1),
+                            localPosition = floatArrayOf(
+                                xyz.optDouble(0).toFloat(), xyz.optDouble(1).toFloat(),
+                                xyz.optDouble(2).toFloat(),
+                            ),
+                        )
+                    }
+                }
+                require(points.size in 2..MUSCLE_VIZ_MAX_POINTS_PER_PATH) {
+                    "muscle viz geometry point count must be in 2..$MUSCLE_VIZ_MAX_POINTS_PER_PATH"
+                }
+                viz += MuscleVizGeometry(
+                    channelIndex = channelIndex,
+                    tendonIndex = go.optInt("tendon_index", -1),
+                    provenanceFlags = go.optInt("provenance_flags", 0),
+                    points = points,
+                )
+            }
+        }
+        require(viz.none { it.channelIndex in omittedVizChannels }) {
+            "muscle visualization channel cannot be both present and omitted"
+        }
+
         // Joints (ABI minor 4): name/type/addresses/range for building inverse-
         // activation joint targets by name. Present since manifest schema_version 2.
         val joints = mutableListOf<JointInfo>()
@@ -77,6 +134,13 @@ internal object ManifestParser {
         val profiles = mutableListOf<String>()
         if (packageJson != null) {
             val pkg = JSONObject(packageJson)
+            val pkgViz = pkg.optJSONObject("muscle_viz_geometry")
+            val pkgFingerprint = pkgViz?.optString("channel_fingerprint", "") ?: ""
+            if (pkgFingerprint.isNotEmpty() && channelFingerprint.isNotEmpty()) {
+                require(pkgFingerprint == channelFingerprint) {
+                    "package/runtime activation channel fingerprint mismatch"
+                }
+            }
             modelId = pkg.optString("model_id", modelId)
             packageHash = pkg.optString("model_hash", "")
             val pkgObj = pkg.optJSONObject("package")
@@ -124,6 +188,9 @@ internal object ManifestParser {
             substepsPerFrame = rt.optInt("substeps_per_frame", 0),
             channels = channels,
             outputProfiles = profiles,
+            channelFingerprint = channelFingerprint,
+            muscleVizGeometry = viz,
+            muscleVizOmittedChannels = omittedVizChannels,
             joints = joints,
             bodies = bodies,
         )

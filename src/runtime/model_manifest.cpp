@@ -4,6 +4,7 @@
 
 #include <sstream>
 #include <string>
+#include <iomanip>
 
 #include "afferent/spindle.hpp"
 #include "simulation/substep_scheduler.hpp"
@@ -53,7 +54,105 @@ void field(std::ostringstream& j, bool& first, const char* name, long count, con
       << "\",\"reference_frame\":\"" << frame << "\",\"notes\":\"" << note << "\"}";
 }
 
+std::string channel_fingerprint(const mjModel* m) {
+    // FNV-1a over the dense actuator index and UTF-8 channel name. Including the
+    // index makes an accidental reorder observable even when names are unchanged.
+    uint64_t hash = 1469598103934665603ULL;
+    auto add = [&](unsigned char c) {
+        hash ^= c;
+        hash *= 1099511628211ULL;
+    };
+    for (int i = 0; i < m->nu; ++i) {
+        const std::string name = name_or(m, mjOBJ_ACTUATOR, i, "actuator_");
+        for (unsigned char c : std::to_string(i)) add(c);
+        add(':');
+        for (unsigned char c : name) add(c);
+        add(';');
+    }
+    std::ostringstream out;
+    out << std::hex << std::setfill('0') << std::setw(16) << hash;
+    return out.str();
+}
+
+MuscleVizModelData build_muscle_viz_geometry_impl(const mjModel* m) {
+    MuscleVizModelData result;
+    result.channel_fingerprint = channel_fingerprint(m);
+    for (int channel = 0; channel < m->nu; ++channel) {
+        const bool is_muscle = (m->actuator_gaintype[channel] == mjGAIN_MUSCLE) ||
+                               (m->actuator_biastype[channel] == mjBIAS_MUSCLE);
+        if (!is_muscle || m->actuator_trntype[channel] != mjTRN_TENDON) {
+            result.omitted_channels.push_back(static_cast<uint32_t>(channel));
+            continue;
+        }
+
+        const int tendon = m->actuator_trnid[2 * channel];
+        if (tendon < 0 || tendon >= m->ntendon) {
+            result.omitted_channels.push_back(static_cast<uint32_t>(channel));
+            continue;
+        }
+
+        MuscleVizGeometryDesc geometry;
+        geometry.channel_index = static_cast<uint32_t>(channel);
+        geometry.tendon_index = tendon;
+        const int first = m->tendon_adr[tendon];
+        const int count = m->tendon_num[tendon];
+        if (first < 0 || count <= 0 || first + count > m->nwrap) {
+            result.omitted_channels.push_back(static_cast<uint32_t>(channel));
+            continue;
+        }
+
+        for (int k = 0; k < count; ++k) {
+            const int wrap = first + k;
+            const int type = m->wrap_type[wrap];
+            MuscleVizPointDesc point;
+            if (type == mjWRAP_SITE) {
+                const int site = m->wrap_objid[wrap];
+                if (site < 0 || site >= m->nsite) continue;
+                point.body_index = static_cast<uint32_t>(m->site_bodyid[site]);
+                point.source_type = 0;
+                point.source_index = static_cast<uint32_t>(site);
+                point.local_pos[0] = m->site_pos[3 * site + 0];
+                point.local_pos[1] = m->site_pos[3 * site + 1];
+                point.local_pos[2] = m->site_pos[3 * site + 2];
+                geometry.provenance_flags |= 1u;
+            } else if (type == mjWRAP_SPHERE || type == mjWRAP_CYLINDER) {
+                const int geom = m->wrap_objid[wrap];
+                if (geom < 0 || geom >= m->ngeom) continue;
+                point.body_index = static_cast<uint32_t>(m->geom_bodyid[geom]);
+                point.source_type = 1;
+                point.source_index = static_cast<uint32_t>(geom);
+                point.local_pos[0] = m->geom_pos[3 * geom + 0];
+                point.local_pos[1] = m->geom_pos[3 * geom + 1];
+                point.local_pos[2] = m->geom_pos[3 * geom + 2];
+                geometry.provenance_flags |= 2u;
+            } else {
+                // Joints and pulleys affect tendon length but do not provide a
+                // stable Cartesian point. Do not invent one from a name or screen
+                // coordinate.
+                continue;
+            }
+            geometry.points.push_back(point);
+        }
+
+        if (geometry.points.size() < 2 ||
+            geometry.points.size() > kMaxMuscleVizPointsPerPath) {
+            result.omitted_channels.push_back(static_cast<uint32_t>(channel));
+            continue;
+        }
+        geometry.points.front().kind = 0;
+        geometry.points.back().kind = 1;
+        for (size_t k = 1; k + 1 < geometry.points.size(); ++k)
+            geometry.points[k].kind = geometry.points[k].source_type == 1 ? 3 : 2;
+        result.geometries.push_back(std::move(geometry));
+    }
+    return result;
+}
+
 }  // namespace
+
+MuscleVizModelData build_muscle_viz_geometry(const mjModel* m) {
+    return build_muscle_viz_geometry_impl(m);
+}
 
 std::string build_model_manifest_json(const mjModel* m, const ModelManifestOptions& opt) {
     const double timestep = m->opt.timestep;
@@ -133,6 +232,42 @@ std::string build_model_manifest_json(const mjModel* m, const ModelManifestOptio
         }
     }
     j << "\n  ],\n";
+
+    // Stable actuator-to-anatomical-path contract. The geometry is intentionally
+    // sparse and body-local: Android transforms each point from the current
+    // body_pose, while dynamic wrap topology remains a native-model concern.
+    const MuscleVizModelData viz = build_muscle_viz_geometry(m);
+    j << "  \"muscle_viz_geometry\": {\n"
+      << "    \"schema_version\": 1,\n"
+      << "    \"channel_fingerprint\": \"" << viz.channel_fingerprint << "\",\n"
+      << "    \"coordinate_frame\": \"owning_body_local\",\n"
+      << "    \"max_points_per_path\": " << kMaxMuscleVizPointsPerPath << ",\n"
+      << "    \"activation_quantity\": \"ctrl_normalized_excitation\",\n"
+      << "    \"pulse_semantics\": \"visual_onset_only_not_propagation_velocity\",\n"
+      << "    \"geometries\": [";
+    for (size_t g = 0; g < viz.geometries.size(); ++g) {
+        const auto& geom = viz.geometries[g];
+        if (g) j << ",";
+        j << "\n      {\"channel_index\":" << geom.channel_index
+          << ",\"tendon_index\":" << geom.tendon_index
+          << ",\"provenance_flags\":" << geom.provenance_flags << ",\"points\":[";
+        for (size_t p = 0; p < geom.points.size(); ++p) {
+            const auto& point = geom.points[p];
+            if (p) j << ",";
+            j << "{\"body_index\":" << point.body_index << ",\"kind\":" << point.kind
+              << ",\"source_type\":" << point.source_type
+              << ",\"source_index\":" << point.source_index << ",\"local_pos\":["
+              << point.local_pos[0] << "," << point.local_pos[1] << "," << point.local_pos[2]
+              << "]}";
+        }
+        j << "]}";
+    }
+    j << "\n    ],\n    \"omitted_channel_indices\":[";
+    for (size_t i = 0; i < viz.omitted_channels.size(); ++i) {
+        if (i) j << ",";
+        j << viz.omitted_channels[i];
+    }
+    j << "]\n  },\n";
 
     // Joints: type/address/limits for index-to-joint mapping of qpos/qvel.
     j << "  \"joints\": [";

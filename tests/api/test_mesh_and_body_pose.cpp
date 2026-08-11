@@ -157,6 +157,41 @@ int main(int argc, char** argv) {
         if (!idx_ok || !vert_finite) break; // avoid a flood on a broken geom
     }
 
+    // --- muscle visualization geometry (ABI minor 9) --------------------------
+    check(minor >= 9, "ABI minor >= 9 (muscle visualization geometry)");
+    BioMuscleVizGeometry vg{};
+    vg.struct_size = sizeof(vg);
+    check(bio_get_muscle_viz_geometry(h, &vg) == BIO_OK, "muscle viz geometry ok");
+    check(vg.channel_fingerprint != nullptr && std::strlen(vg.channel_fingerprint) == 16,
+          "muscle viz channel fingerprint present");
+    check(vg.geometry_count > 0, "muscle viz geometry non-empty");
+    BioMuscleVizGeometry vg2{};
+    vg2.struct_size = sizeof(vg2);
+    check(bio_get_muscle_viz_geometry(h, &vg2) == BIO_OK &&
+              vg2.geometries == vg.geometries &&
+              vg2.channel_fingerprint == vg.channel_fingerprint,
+          "muscle viz geometry cached");
+    for (uint32_t g = 0; g < vg.geometry_count; ++g) {
+        const BioMuscleVizGeom& geom = vg.geometries[g];
+        check(geom.channel_index < sf.ctrl_count, "muscle viz channel index in range");
+        check(geom.tendon_index >= 0 && geom.point_count >= 2 && geom.points != nullptr,
+              "muscle viz path has tendon and anchors");
+        check(geom.point_count <= 64, "muscle viz path stays within render budget");
+        if (geom.point_count < 2 || !geom.points) continue;
+        check(geom.points[0].kind == BIO_MUSCLE_VIZ_PROXIMAL,
+              "muscle viz first point is proximal");
+        check(geom.points[geom.point_count - 1].kind == BIO_MUSCLE_VIZ_DISTAL,
+              "muscle viz last point is distal");
+        for (uint32_t p = 0; p < geom.point_count; ++p) {
+            check(geom.points[p].body_index < static_cast<uint32_t>(nbody),
+                  "muscle viz body index in range");
+            check(std::isfinite(geom.points[p].local_pos[0]) &&
+                      std::isfinite(geom.points[p].local_pos[1]) &&
+                      std::isfinite(geom.points[p].local_pos[2]),
+                  "muscle viz local point finite");
+        }
+    }
+
     bio_destroy(h);
 
     if (g_failures == 0) {

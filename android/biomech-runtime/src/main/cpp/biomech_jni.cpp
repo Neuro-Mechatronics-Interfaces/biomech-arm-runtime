@@ -82,6 +82,11 @@ struct AndroidRuntime {
     BioMeshGeometry mesh_geom{};
     bool mesh_geom_ready = false;
 
+    // Muscle activation visualization geometry (ABI minor 9), resolved once and
+    // borrowed from the native handle for the lifetime of this wrapper.
+    BioMuscleVizGeometry muscle_viz_geom{};
+    bool muscle_viz_geom_ready = false;
+
     // Recording state.
     std::unique_ptr<biomech::replay::RecordingWriter> writer;
     bool record_applied = false;
@@ -129,6 +134,19 @@ const BioMeshGeometry& ensureMeshGeom(AndroidRuntime* rt) {
         rt->mesh_geom_ready = true;
     }
     return rt->mesh_geom;
+}
+
+const BioMuscleVizGeometry& ensureMuscleVizGeom(AndroidRuntime* rt) {
+    if (!rt->muscle_viz_geom_ready) {
+        rt->muscle_viz_geom.struct_size = sizeof(BioMuscleVizGeometry);
+        if (bio_get_muscle_viz_geometry(rt->h, &rt->muscle_viz_geom) != BIO_OK) {
+            rt->muscle_viz_geom.geometry_count = 0;
+            rt->muscle_viz_geom.geometries = nullptr;
+            rt->muscle_viz_geom.channel_fingerprint = "";
+        }
+        rt->muscle_viz_geom_ready = true;
+    }
+    return rt->muscle_viz_geom;
 }
 
 // Resolve (and cache) a profile by name. An unknown/empty name falls back to a
@@ -449,6 +467,70 @@ JNIEXPORT jint JNICALL Java_com_biomech_runtime_NativeBridge_meshGeomData(JNIEnv
                                reinterpret_cast<const jint*>(g.indices));
     }
     return BIO_OK;
+}
+
+// -------- muscle activation visualization geometry (ABI minor 9) ----------
+JNIEXPORT jint JNICALL Java_com_biomech_runtime_NativeBridge_muscleVizGeomCount(
+    JNIEnv*, jobject, jlong handle) {
+    AndroidRuntime* rt = asRt(handle);
+    if (!rt) return BIO_ERR_INVALID_ARGUMENT;
+    return static_cast<jint>(ensureMuscleVizGeom(rt).geometry_count);
+}
+
+// meta (>=4 ints): [channelIndex, tendonIndex, provenanceFlags, pointCount].
+// Fingerprint is returned separately because it belongs to the whole channel set.
+JNIEXPORT jint JNICALL Java_com_biomech_runtime_NativeBridge_muscleVizGeomInfo(
+    JNIEnv* env, jobject, jlong handle, jint index, jintArray meta) {
+    AndroidRuntime* rt = asRt(handle);
+    if (!rt || !meta) return BIO_ERR_INVALID_ARGUMENT;
+    const BioMuscleVizGeometry& all = ensureMuscleVizGeom(rt);
+    if (index < 0 || static_cast<uint32_t>(index) >= all.geometry_count ||
+        env->GetArrayLength(meta) < 4)
+        return BIO_ERR_INVALID_ARGUMENT;
+    const BioMuscleVizGeom& geom = all.geometries[index];
+    const jint values[4] = {static_cast<jint>(geom.channel_index), geom.tendon_index,
+                            static_cast<jint>(geom.provenance_flags),
+                            static_cast<jint>(geom.point_count)};
+    env->SetIntArrayRegion(meta, 0, 4, values);
+    return BIO_OK;
+}
+
+// data (>=5 * pointCount doubles per point): body, kind, sourceType, sourceIndex,
+// local x/y/z. The first four values are encoded as exact integer-valued doubles
+// so one allocation-free primitive buffer can carry the complete point list.
+JNIEXPORT jint JNICALL Java_com_biomech_runtime_NativeBridge_muscleVizGeomData(
+    JNIEnv* env, jobject, jlong handle, jint index, jdoubleArray data) {
+    AndroidRuntime* rt = asRt(handle);
+    if (!rt || !data) return BIO_ERR_INVALID_ARGUMENT;
+    const BioMuscleVizGeometry& all = ensureMuscleVizGeom(rt);
+    if (index < 0 || static_cast<uint32_t>(index) >= all.geometry_count) return BIO_ERR_INVALID_ARGUMENT;
+    const BioMuscleVizGeom& geom = all.geometries[index];
+    const jsize cap = env->GetArrayLength(data);
+    const jsize want = static_cast<jsize>(geom.point_count) * 7;
+    const jsize n = want < cap ? want : cap;
+    if (n == 0) return BIO_OK;
+    std::vector<jdouble> values(static_cast<size_t>(n));
+    const uint32_t points = static_cast<uint32_t>(n / 7);
+    for (uint32_t p = 0; p < points; ++p) {
+        const BioMuscleVizPoint& point = geom.points[p];
+        values[7 * p + 0] = static_cast<jdouble>(point.body_index);
+        values[7 * p + 1] = static_cast<jdouble>(point.kind);
+        values[7 * p + 2] = static_cast<jdouble>(point.source_type);
+        values[7 * p + 3] = static_cast<jdouble>(point.source_index);
+        values[7 * p + 4] = point.local_pos[0];
+        values[7 * p + 5] = point.local_pos[1];
+        values[7 * p + 6] = point.local_pos[2];
+    }
+    env->SetDoubleArrayRegion(data, 0, n, values.data());
+    return BIO_OK;
+}
+
+JNIEXPORT jstring JNICALL Java_com_biomech_runtime_NativeBridge_muscleVizChannelFingerprint(
+    JNIEnv* env, jobject, jlong handle) {
+    AndroidRuntime* rt = asRt(handle);
+    if (!rt) return nullptr;
+    const char* fingerprint = ensureMuscleVizGeom(rt).channel_fingerprint;
+    return env->NewStringUTF(fingerprint ? fingerprint : "");
 }
 
 // -------- deterministic control --------------------------------------------
