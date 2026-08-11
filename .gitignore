@@ -30,3 +30,5 @@ __pycache__/
 .vs/
 .vscode/
 *.user
+.codex/
+.claude/
