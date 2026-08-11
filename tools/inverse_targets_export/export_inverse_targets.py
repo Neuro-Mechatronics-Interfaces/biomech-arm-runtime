@@ -10,7 +10,7 @@ no antagonist co-contraction; and it is isometric, so there is no velocity axis
 and no force-velocity saturation. Result: agonist-dominant, flex/ext-separable,
 graded, zero-at-rest targets.
 
-METHOD (per movement m, torque level in [0, .25, .5, .75, 1]):
+METHOD (per movement m, torque level in the movement's own schedule):
   1. Neutral posture qpos = rest keyframe (qpos0 for myoHand; no keyframe).
   2. Target VOLUNTARY generalized force qfrc_target = level * scale_m * tau_dir_m,
      where tau_dir_m is the (unit) generalized force the movement's AGONIST muscles
@@ -35,8 +35,23 @@ METHOD (per movement m, torque level in [0, .25, .5, .75, 1]):
      only by passing qfrc = tau + p where p[dof] = sum_i moment_i,dof*muscle_bias_i,
      so the solver's internal b = (tau+p) - p = tau. Then level 0 -> all-zero.
   6. activation = bio_solve_activation_for_generalized_force(neutral, tau+p, w, cd).
-  7. scale_m tuned so the full-level peak over all channels is strong-but-
-     unsaturated (~0.9); few/no channels pinned at 1.0.
+  7. scale_m tuned so the full-level (fraction 1.0) peak over all channels is
+     strong-but-unsaturated (~0.9); few/no channels pinned at 1.0. scale_m == the
+     movement's tau_max regardless of which fractions its schedule actually emits.
+
+EXTENSION SCHEDULE (schema v4). The digit EXTENSORS (thumb/index/middle/ring/little
+_ext: EDC2-5, EIP, EDM, EPL/EPB/APL) are weak, low-dynamic-range, and share EDC
+across digits, so a coarse 5-point full-effort static hold conditions the
+EMG->activation regression poorly and asks for an extension the wearer can barely
+grade. Those movements instead use a DENSE, MONOTONE, LOW-amplitude schedule
+(EXT_LEVELS, fractions 0..EXT_PEAK_FRACTION) that the wearer ramps through as a slow
+sinusoid (EXT_CUE) -- sweeping the weak extensor range for better conditioning. The
+solve itself is unchanged (same tau_dir, cdofs, weights, and scale_m tuning); only
+the requested torque-fraction schedule differs, and it stays under the TARGET_PEAK
+ceiling by construction (peak fraction 0.5 << 1.0). Flexion and wrist movements keep
+the discrete static-hold LEVELS. Per-movement schedules ride in the output's
+"movement_schedules" block so the app parser can distinguish them (schema_version 4,
+target_kind "torque_isometric_sinusoid").
 
 Uses the biomech DLL (ctypes) for the solve and mujoco-python for the moment /
 passive-force construction (dev dep). Deterministic output.
@@ -60,9 +75,30 @@ import mujoco
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from biomech_inverse import Runtime, BIO_OK, BIO_ERR_INFEASIBLE  # noqa: E402
 
-LEVELS = [0.0, 0.25, 0.5, 0.75, 1.0]
-TARGET_PEAK = 0.9    # tune scale_m so the full-level peak over ALL channels ~ this
+LEVELS = [0.0, 0.25, 0.5, 0.75, 1.0]   # discrete static-hold schedule (flexion + wrist default)
+TARGET_PEAK = 0.9    # tune scale_m so the fraction-1.0 peak over ALL channels ~ this
                      # (keeps agonists strong while pinning nothing at 1.0)
+
+# Dense, monotone, low-amplitude schedule for the weak DIGIT extensors. Fractions
+# 0..EXT_PEAK_FRACTION of the movement's tau_max, EXT_LEVEL_COUNT samples inclusive.
+# Stays well under the fraction-1.0 TARGET_PEAK ceiling (0.5 << 1.0) so activations
+# live in the low band the wearer can actually grade, sampled finely for a
+# well-conditioned EMG->activation regression across the weak extensor range.
+EXT_PEAK_FRACTION = 0.5
+EXT_LEVEL_COUNT = 11
+EXT_LEVELS = [round(EXT_PEAK_FRACTION * k / (EXT_LEVEL_COUNT - 1), 4)
+              for k in range(EXT_LEVEL_COUNT)]   # [0.0, 0.05, ..., 0.5]
+
+# Wearer-facing cue for the dense extension sweep: a slow sinusoid the effort bar
+# follows from rest -> peak -> rest, so the wearer grades smoothly through the whole
+# low band instead of snapping to discrete holds. EXT_LEVELS is the monotone target
+# LUT; the app maps sinusoid phase -> nearest level.
+EXT_CUE = {
+    "mode": "sinusoid",
+    "period_s": 8.0,                 # one rest -> peak -> rest sweep
+    "peak_fraction": EXT_PEAK_FRACTION,
+    "cycles": 3,                     # sweeps per movement capture
+}
 
 # Joints each digit movement constrains (its own DOFs; all others left free). Only
 # the joint IDENTITIES matter now -- the target direction comes from the agonist
@@ -96,6 +132,21 @@ MOVEMENTS = {
 }
 SCHEMA_MOVEMENT_IDS = sorted(MOVEMENTS.keys())
 assert len(SCHEMA_MOVEMENT_IDS) == 14
+
+# Movements that use the dense low-amplitude sinusoidal-sweep schedule instead of the
+# default discrete static holds: the weak DIGIT extensors only (wrist extensors are
+# strong and keep the discrete schedule). Flexion is unchanged unless opted in here.
+SINUSOID_MOVEMENTS = {mv for mv in MOVEMENTS
+                      if mv.endswith("_ext") and MOVEMENTS[mv][0] == "digit"}
+assert SINUSOID_MOVEMENTS == {"thumb_ext", "index_ext", "middle_ext",
+                              "ring_ext", "little_ext"}
+
+
+def schedule_for(mv):
+    """(levels, target_kind) for movement mv."""
+    if mv in SINUSOID_MOVEMENTS:
+        return EXT_LEVELS, "torque_isometric_sinusoid"
+    return LEVELS, "torque_isometric"
 
 # Intrinsic hand muscles: opponens, interossei (RI/UI), lumbricals (LU). Surface
 # forearm EMG cannot observe these, so they must not be calibration targets. We
@@ -221,9 +272,12 @@ def main() -> int:
         scale = 0.5 * (lo + hi)
         scale_report[mv] = ("tau_max[N*m]", scale)
 
-        # 3) emit levels
+        # 3) emit levels along the movement's own schedule (dense low-amplitude for the
+        #    weak digit extensors; discrete static holds otherwise). scale (tau_max) is
+        #    always tuned to fraction 1.0, so the extension band's peak = 0.5*scale.
+        levels_m = schedule_for(mv)[0]
         vecs = []
-        for level in LEVELS:
+        for level in levels_m:
             rc, a = solve(level * scale * saxis, cdofs)
             if rc == BIO_ERR_INFEASIBLE:
                 infeasible.append(f"{mv}@{level}")
@@ -235,14 +289,29 @@ def main() -> int:
             vecs.append(v)
         movements_out[mv] = vecs
 
+    # Per-movement schedule overrides (schema v4): present only for movements that
+    # deviate from the default discrete static-hold LEVELS / "torque_isometric" kind.
+    # The app parser reads the effective schedule as movement_schedules[m].levels when
+    # present, else the top-level levels; likewise for target_kind.
+    movement_schedules = {}
+    for mv in SCHEMA_MOVEMENT_IDS:
+        levels_m, kind_m = schedule_for(mv)
+        if mv in SINUSOID_MOVEMENTS:
+            movement_schedules[mv] = {
+                "target_kind": kind_m,
+                "levels": levels_m,
+                "cue": EXT_CUE,
+            }
+
     out = {
-        "schema_version": 3,
+        "schema_version": 4,
         "target_kind": "torque_isometric",
         "model_id": args.model_id,
         "levels": LEVELS,
         "channels": list(ch),
         "rest": [0.0] * rt.nu,
         "movements": {mv: movements_out[mv] for mv in SCHEMA_MOVEMENT_IDS},
+        "movement_schedules": movement_schedules,
     }
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w", encoding="utf-8", newline="\n") as f:
@@ -254,12 +323,17 @@ def main() -> int:
         shutil.copyfile(args.out, args.assets)
         print(f"copied -> {args.assets}")
 
-    n = len(SCHEMA_MOVEMENT_IDS) * len(LEVELS)
+    n = sum(len(movements_out[mv]) for mv in SCHEMA_MOVEMENT_IDS)
     print(f"\nsolved {n} cells + zero rest")
-    print("scales (peak agonist ~%.2f at level 1):" % TARGET_PEAK)
+    print(f"schedules: discrete static holds ({len(LEVELS)} levels) for flexion+wrist;"
+          f" dense sinusoid sweep ({len(EXT_LEVELS)} levels, peak frac "
+          f"{EXT_PEAK_FRACTION}) for {sorted(SINUSOID_MOVEMENTS)}")
+    print("scales (peak agonist ~%.2f at fraction 1.0; ext band tops at frac %.2f):"
+          % (TARGET_PEAK, EXT_PEAK_FRACTION))
     for mv in SCHEMA_MOVEMENT_IDS:
         unit, s = scale_report[mv]
-        print(f"  {mv:13} {unit:>12} = {s:7.2f}")
+        tag = "  <- sinusoid" if mv in SINUSOID_MOVEMENTS else ""
+        print(f"  {mv:13} {unit:>12} = {s:7.2f}{tag}")
     print(f"INFEASIBLE (best-effort written): {len(infeasible)}/{n}")
     print(f"SATURATED (>=1 ch at 1.0): {len(saturated)}/{n}"
           + (f"  {saturated}" if saturated else ""))

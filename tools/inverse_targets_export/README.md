@@ -1,4 +1,4 @@
-# biomech_inverse_targets exporter (schema v3, isometric torque targets)
+# biomech_inverse_targets exporter (schema v4, isometric torque targets)
 
 Generates `biomech_inverse_targets.json` — a subject-independent table of
 physically-derived muscle-activation targets — by running the ABI-**0.5.0**
@@ -37,14 +37,14 @@ Prerequisite: a real MuJoCo **build** of biomech-runtime exposing
 
 ---
 
-## Official v3 schema (for the app parser)
+## Official v4 schema (for the app parser)
 
 ```jsonc
 {
-  "schema_version": 3,                       // integer, == 3
-  "target_kind": "torque_isometric",         // string tag
+  "schema_version": 4,                       // integer, == 4
+  "target_kind": "torque_isometric",         // DEFAULT movement kind (string tag)
   "model_id": "myoHand",                      // string
-  "levels": [0.0, 0.25, 0.5, 0.75, 1.0],      // torque fraction of the movement's tau_max
+  "levels": [0.0, 0.25, 0.5, 0.75, 1.0],      // DEFAULT schedule: torque fraction of tau_max
   "channels": ["ECRL", "ECRB", ...],          // nu actuator names; align BY NAME (order is free)
   "rest": [ /* nu zeros */ ],                 // zero-baseline: EMG at rest -> zero activation
   "movements": {
@@ -53,23 +53,63 @@ Prerequisite: a real MuJoCo **build** of biomech-runtime exposing
     // wrist_flex, wrist_ext, wrist_radial, wrist_ulnar
     "index_flex": [                 // [level][channel]  (2-D)
       [ /*L0: nu floats*/ ], [ /*L1*/ ], [ /*L2*/ ], [ /*L3*/ ], [ /*L4*/ ]
+    ],
+    "index_ext": [                  // dense 11-level schedule (see movement_schedules)
+      [ /*L0*/ ], /* ... */, [ /*L10*/ ]
     ]
-    /* ... 13 more ... */
+    /* ... 12 more ... */
+  },
+  "movement_schedules": {           // v4: per-movement OVERRIDES of levels/target_kind.
+                                    // Present ONLY for movements that deviate from the
+                                    // top-level defaults (the weak digit extensors).
+    "index_ext": {
+      "target_kind": "torque_isometric_sinusoid",
+      "levels": [0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5],
+      "cue": { "mode": "sinusoid", "period_s": 8.0, "peak_fraction": 0.5, "cycles": 3 }
+    }
+    /* thumb_ext, middle_ext, ring_ext, little_ext: same shape */
   }
 }
 ```
 
-**Shape contract:** `movements[m].length == levels.length`; each
-`movements[m][i].length == channels.length == nu`; every value ∈ `[0,1]`;
-`rest.length == nu` (all zeros). Index as `movements[movement][levelIndex][channelIndex]`.
+**Effective schedule (app parser contract).** For each movement `m` the effective
+level schedule is `movement_schedules[m].levels` when present, else the top-level
+`levels`; the effective kind is `movement_schedules[m].target_kind` when present, else
+the top-level `target_kind`. A movement absent from `movement_schedules` behaves
+exactly as v3 (discrete static holds). `movement_schedules` may be absent entirely
+(pure-v3 tables), in which case every movement uses the defaults.
 
-This is the **same 2-D shape as v1** (no `rates` axis). Differences: `schema_version`
-is 3, a `target_kind` tag is added, and `rest` is all-zeros (torque targets are the
-voluntary component, zero at rest — the app's regression baseline).
+**Shape contract:** `movements[m].length == levels_for(m).length` (per-movement, **not**
+the global `levels`); each `movements[m][i].length == channels.length == nu`; every
+value ∈ `[0,1]`; `rest.length == nu` (all zeros). Index as
+`movements[movement][levelIndex][channelIndex]`, where `levelIndex` runs over that
+movement's own schedule.
+
+Still the **same 2-D `[level][channel]` shape as v1/v3** (no `rates` axis). v4 over v3:
+`schema_version` is 4 and `movement_schedules` adds per-movement dense
+sinusoidal-sweep schedules for the weak digit extensors (below). Everything else is
+unchanged, so a v3-only reader that ignores `movement_schedules` still parses the
+discrete flex/wrist movements correctly (but would mis-read the extensor level count —
+readers MUST honour the per-movement schedule).
+
+### Dense sinusoidal extension schedule (`torque_isometric_sinusoid`)
+
+The digit EXTENSORS (`thumb_ext`, `index_ext`, `middle_ext`, `ring_ext`,
+`little_ext` — EDC2-5, EIP, EDM, EPL/EPB/APL) are weak, low-dynamic-range, and share
+EDC across digits, so the coarse 5-point full-effort static hold conditions the
+EMG→activation regression poorly and asks for an extension the wearer can barely
+grade. v4 gives them a **dense, monotone, low-amplitude** schedule — 11 fractions
+`0 … 0.5` of `tau_max` (peak activation ≈ 0.45, well under the 0.9 ceiling) — that the
+wearer ramps through as a **slow sinusoid** (`cue`: rest → peak → rest over `period_s`,
+repeated `cycles` times). `levels` is the monotone target LUT; the app maps sinusoid
+phase → nearest level. This sweeps the weak extensor band finely instead of snapping
+to a few discrete holds. Wrist extensors are strong and keep the discrete schedule;
+flexion is unchanged. `tau_max` (below) is still tuned to fraction 1.0 — the extension
+schedule simply stops at 0.5, so the tuned scales stay comparable across flex/ext.
 
 ---
 
-## Method (per movement, torque level in `levels`)
+## Method (per movement, torque level along the movement's own schedule)
 
 1. **Neutral posture** `qpos = qpos0` (myoHand ships no keyframe).
 2. **Target torque** `qfrc = level · tau_max · tau_dir`, where `tau_dir` is the unit
@@ -169,8 +209,11 @@ On the delta-above-rest vector (rest = zeros) at full level:
 | wrist_ulnar | FCU | ✓ | ✓ | ✓ |
 
 - **Separability:** all 7 flex/ext pairs cosine ≈ 0.00 (< 0.3). ✓
-- **Grading:** every agonist increases monotonically with level; **level 0 = all-zero**. ✓
-- **Saturation:** 0/70 cells pinned at 1.0 (< 5%). **Infeasible:** 0/70.
+- **Grading:** every agonist increases monotonically along its schedule; **level 0 = all-zero**. ✓
+- **Extension low-band:** the 5 sinusoid extensor movements peak at activation ≈ 0.45
+  (< the 0.9 ceiling) — the dense low sweep, not full effort. ✓
+- **Saturation:** 0/100 cells pinned at 1.0 (< 5%). **Infeasible:** 0/100.
+  (100 = 9 discrete movements × 5 levels + 5 sinusoid extensors × 11 levels.)
 - **Solver validated** (`validate_v3.py`, `diag_crosscheck.py`): `bio_bias_force`
   matches MuJoCo `mj_inverse` exactly (Δ=0); the torque solve matches an independent
   MuJoCo 3.2.6 + SciPy bounded-least-squares reference to `max|Δ| = 0.0013`.
