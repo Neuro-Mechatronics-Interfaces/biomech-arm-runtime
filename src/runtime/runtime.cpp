@@ -2,6 +2,7 @@
 
 #include <mujoco/mujoco.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstring>
@@ -23,14 +24,20 @@ struct BlobHeader {
     char magic[8];
     uint32_t format_version;
     int32_t mujoco_version;
-    char model_hash[16]; // FNV-1a hex, no NUL
+    char model_hash[16];  // FNV-1a hex, no NUL
     uint64_t payload_bytes;
 };
 #pragma pack(pop)
 
-double or_default(double v, double d) { return v > 0.0 ? v : d; }
+double or_default(double v, double d) {
+    return v > 0.0 ? v : d;
+}
 
-} // namespace
+bool struct_has(uint32_t struct_size, size_t offset, size_t field_size) {
+    return struct_size >= offset && field_size <= struct_size - offset;
+}
+
+}  // namespace
 
 std::unique_ptr<Runtime> Runtime::create(const BioConfig& cfg, int* out_status) {
     auto fail = [&](int s) -> std::unique_ptr<Runtime> {
@@ -67,8 +74,7 @@ std::unique_ptr<Runtime> Runtime::create(const BioConfig& cfg, int* out_status) 
     if (timestep <= 0.0 || timestep > interval * 1.0000001) return fail(BIO_ERR_INVALID_ARGUMENT);
 
     rt->sim_cfg_.frame_interval_s = interval;
-    rt->sim_cfg_.substeps_per_frame =
-        sim::SubstepScheduler(interval, timestep).nominal_substeps();
+    rt->sim_cfg_.substeps_per_frame = sim::SubstepScheduler(interval, timestep).nominal_substeps();
     rt->sim_cfg_.clamp_policy = cfg.clamp_policy;
     rt->sim_cfg_.missing_policy = cfg.missing_input_policy;
     rt->sim_cfg_.missing_grace_ms = or_default(cfg.missing_grace_ms, 30.0);
@@ -157,7 +163,7 @@ void Runtime::sim_loop() {
         const int64_t now = win::now_ns();
         if (now >= next) {
             sim_->note_deadline_miss();
-            next = now; // resync to avoid a catch-up spiral
+            next = now;  // resync to avoid a catch-up spiral
         } else {
             win::wait_until(next);
         }
@@ -209,14 +215,12 @@ int Runtime::poll_state(BioStateFrame& out) {
     set(s.act.data(), s.act.size(), out.act, out.act_count);
     set(s.actuator_force.data(), s.actuator_force.size(), out.actuator_force,
         out.actuator_force_count);
-    set(s.qfrc_actuator.data(), s.qfrc_actuator.size(), out.qfrc_actuator,
-        out.qfrc_actuator_count);
+    set(s.qfrc_actuator.data(), s.qfrc_actuator.size(), out.qfrc_actuator, out.qfrc_actuator_count);
     set(s.ten_length.data(), s.ten_length.size(), out.ten_length, out.ten_length_count);
     set(s.ten_velocity.data(), s.ten_velocity.size(), out.ten_velocity, out.ten_velocity_count);
     set(s.site_pose.data(), s.site_pose.size(), out.site_pose, out.site_pose_count);
     set(s.site_vel.data(), s.site_vel.size(), out.site_vel, out.site_vel_count);
-    set(s.contact_force.data(), s.contact_force.size(), out.contact_force,
-        out.contact_force_count);
+    set(s.contact_force.data(), s.contact_force.size(), out.contact_force, out.contact_force_count);
     set(s.sensordata.data(), s.sensordata.size(), out.sensordata, out.sensordata_count);
 
     // ABI minor 3 (appended, size-gated): only touch afferent_ia when the caller's
@@ -254,7 +258,10 @@ int Runtime::step_frames(uint32_t frames) {
         const bool ok = sim_->run_frame(lockstep_clock_ns_, slot);
         mailbox_.publish();
         ever_published_.store(true, std::memory_order_release);
-        if (!ok) { diverged = true; break; }
+        if (!ok) {
+            diverged = true;
+            break;
+        }
     }
     return diverged ? BIO_ERR_NUMERICAL : BIO_OK;
 }
@@ -274,8 +281,8 @@ int Runtime::reset(const BioResetOptions* opts) {
     {
         std::lock_guard<std::mutex> lk(sim_mutex_);
         sim_->reset(keyframe, clear);
-        lockstep_clock_ns_ = 0; // restart the deterministic lockstep clock
-        ++model_generation_;    // invalidate outstanding fit candidates (ABI minor 7)
+        lockstep_clock_ns_ = 0;  // restart the deterministic lockstep clock
+        ++model_generation_;     // invalidate outstanding fit candidates (ABI minor 7)
         publish_snapshot_locked(win::now_ns());
     }
     if (set_running) paused_.store(!run, std::memory_order_release);
@@ -289,7 +296,7 @@ int Runtime::save_state(BioSerializedState& state) {
 
     if (!state.data) {
         state.size = total;
-        return BIO_OK; // size query
+        return BIO_OK;  // size query
     }
     if (state.size < total) {
         state.size = total;
@@ -321,19 +328,17 @@ int Runtime::restore_state(const BioSerializedState& state) {
 
     std::lock_guard<std::mutex> lk(sim_mutex_);
     if (!sim_->deserialize(state.data + sizeof(h), h.payload_bytes)) return BIO_ERR_SERIALIZE;
-    ++model_generation_; // invalidate outstanding fit candidates (ABI minor 7)
+    ++model_generation_;  // invalidate outstanding fit candidates (ABI minor 7)
     publish_snapshot_locked(win::now_ns());
     return BIO_OK;
 }
 
-int Runtime::set_mocap_pose(uint32_t mocap_index, const double pos[3],
-                            const double quat_wxyz[4]) {
+int Runtime::set_mocap_pose(uint32_t mocap_index, const double pos[3], const double quat_wxyz[4]) {
     std::lock_guard<std::mutex> lk(sim_mutex_);
     return sim_->set_mocap_pose(mocap_index, pos, quat_wxyz);
 }
 
-int Runtime::set_body_wrench(uint32_t body_index, const double force[3],
-                             const double torque[3]) {
+int Runtime::set_body_wrench(uint32_t body_index, const double force[3], const double torque[3]) {
     std::lock_guard<std::mutex> lk(sim_mutex_);
     return sim_->set_body_wrench(body_index, force, torque);
 }
@@ -386,6 +391,116 @@ int Runtime::bias_force(const double* qpos, uint32_t nq, double* out_qfrc, uint3
     return sim_->bias_force(qpos, nq, out_qfrc, nv);
 }
 
+int Runtime::solve_cmc_trajectory(const BioCmcTrajectoryInput* input, const BioCmcOptions* options,
+                                  double* out_activation, uint32_t out_activation_len,
+                                  double* out_tracking_residual, uint32_t out_tracking_residual_len,
+                                  int64_t* out_frame_time_ns, BioCmcDiagnostics* diagnostics) {
+    constexpr size_t kRequiredInput = offsetof(BioCmcTrajectoryInput, timestamps_ns) +
+                                      sizeof(BioCmcTrajectoryInput::timestamps_ns);
+    if (!input || !out_activation || input->struct_size < kRequiredInput)
+        return BIO_ERR_INVALID_ARGUMENT;
+    if (options && options->struct_size < sizeof(uint32_t)) return BIO_ERR_INVALID_ARGUMENT;
+    if (diagnostics && diagnostics->struct_size < sizeof(uint32_t)) return BIO_ERR_INVALID_ARGUMENT;
+
+    BioCmcTrajectoryInput in{};
+    std::memcpy(&in, input, std::min<size_t>(input->struct_size, sizeof(in)));
+    const uint64_t activation_count = static_cast<uint64_t>(in.nframes) * channel_count_;
+    if (activation_count > UINT32_MAX || out_activation_len < activation_count)
+        return BIO_ERR_INVALID_ARGUMENT;
+    if ((out_tracking_residual == nullptr) != (out_tracking_residual_len == 0) ||
+        (out_tracking_residual && out_tracking_residual_len < in.nframes))
+        return BIO_ERR_INVALID_ARGUMENT;
+
+    BioCmcOptions opts{};
+    opts.struct_size = sizeof(opts);
+    opts.smoothing_window = 5;
+    opts.polynomial_order = 3;
+    opts.segmentation_mode = BIO_CMC_SEGMENT_RUNTIME;
+    opts.kp = 100.0;
+    opts.kv = 20.0;
+    opts.activation_substeps = 8;
+    opts.min_segment_frames = 3;
+    opts.speed_minima_threshold = 0.12;
+    if (options) {
+        BioCmcOptions supplied{};
+        std::memcpy(&supplied, options, std::min<size_t>(options->struct_size, sizeof(supplied)));
+#define CMC_OPTION_PRESENT(field) \
+    struct_has(options->struct_size, offsetof(BioCmcOptions, field), sizeof(supplied.field))
+        if (CMC_OPTION_PRESENT(smoothing_window) && supplied.smoothing_window)
+            opts.smoothing_window = supplied.smoothing_window;
+        if (CMC_OPTION_PRESENT(polynomial_order) && supplied.polynomial_order)
+            opts.polynomial_order = supplied.polynomial_order;
+        if (CMC_OPTION_PRESENT(segmentation_mode))
+            opts.segmentation_mode = supplied.segmentation_mode;
+        if (CMC_OPTION_PRESENT(kp) && supplied.kp != 0.0) opts.kp = supplied.kp;
+        if (CMC_OPTION_PRESENT(kv) && supplied.kv != 0.0) opts.kv = supplied.kv;
+        if (CMC_OPTION_PRESENT(activation_weights))
+            opts.activation_weights = supplied.activation_weights;
+        if (CMC_OPTION_PRESENT(activation_weights_len))
+            opts.activation_weights_len = supplied.activation_weights_len;
+        if (CMC_OPTION_PRESENT(constrained_dofs)) opts.constrained_dofs = supplied.constrained_dofs;
+        if (CMC_OPTION_PRESENT(constrained_dofs_len))
+            opts.constrained_dofs_len = supplied.constrained_dofs_len;
+        if (CMC_OPTION_PRESENT(co_contraction_prior))
+            opts.co_contraction_prior = supplied.co_contraction_prior;
+        if (CMC_OPTION_PRESENT(activation_substeps) && supplied.activation_substeps)
+            opts.activation_substeps = supplied.activation_substeps;
+        if (CMC_OPTION_PRESENT(min_segment_frames) && supplied.min_segment_frames)
+            opts.min_segment_frames = supplied.min_segment_frames;
+        if (CMC_OPTION_PRESENT(speed_minima_threshold) && supplied.speed_minima_threshold != 0.0)
+            opts.speed_minima_threshold = supplied.speed_minima_threshold;
+        if (CMC_OPTION_PRESENT(reserved)) {
+            for (uint32_t value : supplied.reserved)
+                if (value != 0) return BIO_ERR_INVALID_ARGUMENT;
+        }
+#undef CMC_OPTION_PRESENT
+    }
+    if ((opts.activation_weights == nullptr) != (opts.activation_weights_len == 0) ||
+        (opts.activation_weights && opts.activation_weights_len != channel_count_) ||
+        (opts.constrained_dofs == nullptr) != (opts.constrained_dofs_len == 0) ||
+        (opts.constrained_dofs && opts.constrained_dofs_len != model_->dims().nv))
+        return BIO_ERR_INVALID_ARGUMENT;
+
+    sim::CmcResult result;
+    int status;
+    uint64_t generation;
+    {
+        std::lock_guard<std::mutex> lk(sim_mutex_);
+        status = sim_->solve_cmc_trajectory(in, opts, out_activation, result);
+        generation = model_generation_;
+    }
+    if (status != BIO_OK && status != BIO_ERR_INFEASIBLE) return status;
+    if (out_tracking_residual)
+        std::memcpy(out_tracking_residual, result.tracking_residual.data(),
+                    sizeof(double) * in.nframes);
+    if (out_frame_time_ns)
+        std::memcpy(out_frame_time_ns, in.timestamps_ns, sizeof(int64_t) * in.nframes);
+
+    if (diagnostics) {
+        const uint32_t caller_size = diagnostics->struct_size;
+#define WRITE_CMC_DIAG(field, value)                                    \
+    do {                                                                \
+        if (struct_has(caller_size, offsetof(BioCmcDiagnostics, field), \
+                       sizeof(diagnostics->field)))                     \
+            diagnostics->field = (value);                               \
+    } while (false)
+        WRITE_CMC_DIAG(frame_count, in.nframes);
+        WRITE_CMC_DIAG(actuator_count, channel_count_);
+        WRITE_CMC_DIAG(sub_movement_count, result.sub_movement_count);
+        WRITE_CMC_DIAG(infeasible_frame_count, result.infeasible_frame_count);
+        WRITE_CMC_DIAG(saturated_actuator_count, result.saturated_actuator_count);
+        WRITE_CMC_DIAG(analysis_lookahead_frames, result.analysis_lookahead_frames);
+        WRITE_CMC_DIAG(reserved, 0u);
+        WRITE_CMC_DIAG(tracking_residual_rms, result.tracking_residual_rms);
+        WRITE_CMC_DIAG(first_input_time_ns, in.timestamps_ns[0]);
+        WRITE_CMC_DIAG(last_input_time_ns, in.timestamps_ns[in.nframes - 1]);
+        WRITE_CMC_DIAG(analysis_latency_ns, result.analysis_latency_ns);
+        WRITE_CMC_DIAG(model_generation, generation);
+#undef WRITE_CMC_DIAG
+    }
+    return status;
+}
+
 void Runtime::build_mesh_geometry_locked() {
     const mjModel* m = model_->handle();
     mesh_geoms_.clear();
@@ -396,7 +511,7 @@ void Runtime::build_mesh_geometry_locked() {
     for (int i = 0; i < m->ngeom; ++i) {
         if (m->geom_type[i] != mjGEOM_MESH) continue;
         const int dataid = m->geom_dataid[i];
-        if (dataid < 0) continue; // defensive: a mesh geom always has a mesh dataid
+        if (dataid < 0) continue;  // defensive: a mesh geom always has a mesh dataid
 
         BioMeshGeom g{};
         g.body_index = static_cast<uint32_t>(m->geom_bodyid[i]);
@@ -455,7 +570,7 @@ void fill_diag(BioFitDiagnostics& d, const sim::FitResult& r, int64_t capture_ti
     d.base_sim_time_ns = r.base_sim_time_ns;
     d.model_generation = generation;
 }
-} // namespace
+}  // namespace
 
 int Runtime::fit_observations(const BioObservationBatch* batch, const BioFitOptions* options,
                               BioFitCandidate** out_candidate, BioFitDiagnostics* out_diagnostics) {
@@ -487,8 +602,7 @@ int Runtime::fit_observations(const BioObservationBatch* batch, const BioFitOpti
 
     // Diagnostics are populated even on a rejected batch (matched_count etc.), so a
     // caller can see WHY it was rejected.
-    if (out_diagnostics &&
-        out_diagnostics->struct_size >= sizeof(BioFitDiagnostics)) {
+    if (out_diagnostics && out_diagnostics->struct_size >= sizeof(BioFitDiagnostics)) {
         fill_diag(*out_diagnostics, result, batch->capture_time_ns, gen);
     }
     if (status != BIO_OK) return status;
@@ -502,8 +616,10 @@ int Runtime::fit_observations(const BioObservationBatch* batch, const BioFitOpti
     c->diag.struct_size = sizeof(BioFitDiagnostics);
     fill_diag(c->diag, result, batch->capture_time_ns, gen);
 
-    if (out_candidate) *out_candidate = c;
-    else delete c; // caller does not want the candidate; do not leak it
+    if (out_candidate)
+        *out_candidate = c;
+    else
+        delete c;  // caller does not want the candidate; do not leak it
     return BIO_OK;
 }
 
@@ -522,11 +638,11 @@ int Runtime::apply_fit_candidate(BioFitCandidate* candidate, uint32_t joint_limi
     if (joint_limit_policy == BIO_FIT_LIMIT_REJECT && candidate->diag.clamped_joint_count > 0)
         return BIO_ERR_INFEASIBLE;
 
-    const int st = sim_->stage_fit_qpos(candidate->qpos.data(),
-                                        static_cast<uint32_t>(candidate->qpos.size()));
+    const int st =
+        sim_->stage_fit_qpos(candidate->qpos.data(), static_cast<uint32_t>(candidate->qpos.size()));
     if (st != BIO_OK) return st;
-    candidate->consumed = true; // one-shot: a second apply is rejected above
+    candidate->consumed = true;  // one-shot: a second apply is rejected above
     return BIO_OK;
 }
 
-} // namespace biomech::runtime
+}  // namespace biomech::runtime

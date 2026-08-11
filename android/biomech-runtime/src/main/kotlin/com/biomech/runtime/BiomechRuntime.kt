@@ -338,6 +338,83 @@ class BiomechRuntime : AutoCloseable {
     }
 
     // -------------------------------------------------------------------------
+    // Buffered CMC activation-trajectory analysis (ABI minor 8). This is an
+    // acausal control-plane operation on dedicated native scratch state; it never
+    // changes the live simulation and must not be called from submit/poll hot paths.
+    // -------------------------------------------------------------------------
+    /**
+     * Recover the model-ordered activation history required to track [input].
+     * Runtime segmentation solves each movement separately so acceleration,
+     * antagonist braking, and settling remain a triphasic sequence. Returned frame
+     * times exactly match the input, and diagnostics report the analysis lookahead
+     * needed to delay-match a synchronized feature stream.
+     *
+     * `INFEASIBLE` is returned in [CmcTrajectoryResult.status] instead of thrown:
+     * every frame still carries the native best-effort activation and residual.
+     */
+    @JvmOverloads
+    fun solveCmcTrajectory(
+        input: CmcTrajectoryInput,
+        options: CmcOptions = CmcOptions(),
+    ): CmcTrajectoryResult = lock.write {
+        if (closed || handle == 0L) throw closedException()
+        input.validate(modelInfo.nq, modelInfo.nv)
+        options.validate(input, modelInfo.nv, modelInfo.channelCount)
+        val activationCount = input.frameCount.toLong() * modelInfo.channelCount
+        require(activationCount <= Int.MAX_VALUE) { "CMC activation output is too large" }
+        val segmentPairs = if (input.subMovements.isEmpty()) null else IntArray(
+            input.subMovements.size * 2,
+        ).also { pairs ->
+            input.subMovements.forEachIndexed { i, segment ->
+                pairs[2 * i] = segment.startFrame
+                pairs[2 * i + 1] = segment.endFrame
+            }
+        }
+        val weights = options.activationWeights?.let {
+            DoubleArray(it.size) { index -> it[index].toDouble() }
+        }
+        val constrained = options.constrainedDofs?.let {
+            ByteArray(it.size) { index -> if (it[index]) 1 else 0 }
+        }
+        val activation = DoubleArray(activationCount.toInt())
+        val alignedTime = LongArray(input.frameCount)
+        val residual = DoubleArray(input.frameCount)
+        val diagLong = LongArray(10)
+        val diagDouble = DoubleArray(1)
+        val status = NativeBridge.solveCmcTrajectory(
+            handle, input.frameCount, modelInfo.nq, modelInfo.nv,
+            input.qposFrames, input.timestampsNs, input.qvelFrames, input.qaccFrames,
+            segmentPairs, options.segmentationMode.nativeValue, options.smoothingWindow,
+            options.polynomialOrder, options.kp, options.kv, weights, constrained,
+            options.coContractionPrior, options.activationSubsteps,
+            options.minSegmentFrames, options.speedMinimaThreshold,
+            activation, alignedTime, residual, diagLong, diagDouble,
+        )
+        if (status != 0 && status != BiomechException.Codes.INFEASIBLE) {
+            throw BiomechException(status, "bio_solve_cmc_trajectory")
+        }
+        CmcTrajectoryResult(
+            activation = FloatArray(activation.size) { activation[it].toFloat() },
+            frameTimeNs = alignedTime,
+            trackingResidual = residual,
+            diagnostics = CmcDiagnostics(
+                frameCount = diagLong[0].toInt(),
+                actuatorCount = diagLong[1].toInt(),
+                subMovementCount = diagLong[2].toInt(),
+                infeasibleFrameCount = diagLong[3].toInt(),
+                saturatedActuatorCount = diagLong[4].toInt(),
+                analysisLookaheadFrames = diagLong[5].toInt(),
+                firstInputTimeNs = diagLong[6],
+                lastInputTimeNs = diagLong[7],
+                analysisLatencyNs = diagLong[8],
+                modelGeneration = diagLong[9],
+                trackingResidualRms = diagDouble[0],
+            ),
+            status = status,
+        )
+    }
+
+    // -------------------------------------------------------------------------
     // External kinematic fit (ABI minor 7). Control-plane (exclusive lock); the
     // fit runs on a native scratch mjData and does not perturb the live sim, and an
     // applied candidate becomes visible only at the next 100 Hz frame boundary. Do

@@ -25,7 +25,7 @@ struct ModelManifestOptions {
     // derived from it and the model timestep (the real runtime policy). When 0,
     // the legacy fixed substeps_per_frame is reported as-is.
     double frame_interval_s = 0.010;
-    uint32_t substeps_per_frame = 0; // legacy override; 0 => derive from interval
+    uint32_t substeps_per_frame = 0;  // legacy override; 0 => derive from interval
     bool emit_qacc = false;
     // Active muscle-spindle afferent fusimotor mode (BioFusimotorMode). -1 means
     // "unset" (the packager/model_probe path, which has no runtime mode): the
@@ -34,13 +34,14 @@ struct ModelManifestOptions {
     int fusimotor_mode = -1;
 };
 
-// Serialize the model manifest (schema_version 3) as UTF-8 JSON. Includes counts,
+// Serialize the model manifest (schema_version 4) as UTF-8 JSON. Includes counts,
 // activation channels with muscle/activation-state detection, joints, tendons,
 // sensors, sites, bodies, scene primitives, the afferent block, the external
-// kinematic-fit capability descriptor (schema 3, ABI minor 7), and the state-field
-// dictionary. Index-to-name mappings are stable and dense (MuJoCo id order).
+// kinematic-fit descriptor (schema 3, ABI minor 7), the CMC activation-trajectory
+// descriptor (schema 4, ABI minor 8), and the state-field dictionary. Index-to-name
+// mappings are stable and dense (MuJoCo id order).
 std::string build_model_manifest_json(const mjModel* m, const ModelManifestOptions& opt);
 
-} // namespace biomech::runtime
+}  // namespace biomech::runtime
 
-#endif // BIOMECH_RUNTIME_MODEL_MANIFEST_HPP
+#endif  // BIOMECH_RUNTIME_MODEL_MANIFEST_HPP

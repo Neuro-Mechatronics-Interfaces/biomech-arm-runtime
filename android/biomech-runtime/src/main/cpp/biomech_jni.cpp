@@ -19,8 +19,9 @@
 //   Double.doubleToRawLongBits. Site arrays are filtered to the named output
 //   profile so the 507-site full set is never copied unless the profile asks.
 // ============================================================================
-#include <jni.h>
 #include <android/log.h>
+#include <biomech/biomech_api.h>
+#include <jni.h>
 
 #include <cmath>
 #include <cstring>
@@ -29,10 +30,8 @@
 #include <string>
 #include <vector>
 
-#include <biomech/biomech_api.h>
-
-#include "runtime/output_profile.hpp"
 #include "replay/activation_recording.hpp"
+#include "runtime/output_profile.hpp"
 #include "simulation/substep_scheduler.hpp"
 
 #define LOG_TAG "biomech"
@@ -60,17 +59,17 @@ enum HeaderSlot {
     H_NUMERICAL_WARN,
     H_STATUS,
     H_WRITTEN_SITE_COUNT,
-    H_SIM_TIME_S_BITS,   // Double.doubleToRawLongBits(sim_time_s)
-    H_AFFERENT_COUNT,    // number of afferent_ia values written (ABI minor 3)
-    H_BODY_POSE_COUNT,   // number of body_pose values written (7*nbody, ABI minor 6)
-    H_COUNT              // = 17; Kotlin allocates >= this
+    H_SIM_TIME_S_BITS,  // Double.doubleToRawLongBits(sim_time_s)
+    H_AFFERENT_COUNT,   // number of afferent_ia values written (ABI minor 3)
+    H_BODY_POSE_COUNT,  // number of body_pose values written (7*nbody, ABI minor 6)
+    H_COUNT             // = 17; Kotlin allocates >= this
 };
 
 // Per-runtime wrapper: owns the BioHandle plus everything resolved once at load.
 struct AndroidRuntime {
     BioHandle* h = nullptr;
-    std::string runtime_manifest;   // bio_get_manifest (authoritative counts)
-    std::string package_manifest;   // from Kotlin assets (profile specs, may be "")
+    std::string runtime_manifest;  // bio_get_manifest (authoritative counts)
+    std::string package_manifest;  // from Kotlin assets (profile specs, may be "")
 
     std::map<std::string, int> site_k;   // site name -> k-index (poll site block)
     std::map<std::string, int> body_id;  // body name -> mujoco id
@@ -91,7 +90,7 @@ struct AndroidRuntime {
     std::vector<float> exc_scratch;
     std::vector<uint8_t> val_scratch;
     std::vector<double> site_scratch;
-    std::vector<float> fusi_scratch; // fusimotor gamma (own buffer, no aliasing)
+    std::vector<float> fusi_scratch;  // fusimotor gamma (own buffer, no aliasing)
 };
 
 // --- exception helper -------------------------------------------------------
@@ -113,7 +112,9 @@ std::string jstr(JNIEnv* env, jstring s) {
     return out;
 }
 
-AndroidRuntime* asRt(jlong handle) { return reinterpret_cast<AndroidRuntime*>(handle); }
+AndroidRuntime* asRt(jlong handle) {
+    return reinterpret_cast<AndroidRuntime*>(handle);
+}
 
 // Resolve (once) and return the render mesh geometry. bio_get_mesh_geometry caches
 // inside the native handle and borrows immutable mjModel storage, so a NULL geoms
@@ -140,7 +141,10 @@ const ResolvedProfile& resolveProfile(AndroidRuntime* rt, const std::string& nam
 
     const OutputProfileSpec* spec = nullptr;
     for (const auto& s : rt->profile_specs)
-        if (s.name == name) { spec = &s; break; }
+        if (s.name == name) {
+            spec = &s;
+            break;
+        }
 
     ResolvedProfile r;
     if (spec) {
@@ -180,24 +184,21 @@ void setFloats(JNIEnv* env, jfloatArray dst, const float* src, uint32_t n) {
 extern "C" {
 
 // -------- diagnostics -------------------------------------------------------
-JNIEXPORT jint JNICALL
-Java_com_biomech_runtime_NativeBridge_abiVersion(JNIEnv*, jobject) {
+JNIEXPORT jint JNICALL Java_com_biomech_runtime_NativeBridge_abiVersion(JNIEnv*, jobject) {
     return static_cast<jint>(bio_abi_version());
 }
-JNIEXPORT jstring JNICALL
-Java_com_biomech_runtime_NativeBridge_buildString(JNIEnv* env, jobject) {
+JNIEXPORT jstring JNICALL Java_com_biomech_runtime_NativeBridge_buildString(JNIEnv* env, jobject) {
     return env->NewStringUTF(bio_build_string());
 }
-JNIEXPORT jstring JNICALL
-Java_com_biomech_runtime_NativeBridge_statusString(JNIEnv* env, jobject, jint status) {
+JNIEXPORT jstring JNICALL Java_com_biomech_runtime_NativeBridge_statusString(JNIEnv* env, jobject,
+                                                                             jint status) {
     return env->NewStringUTF(bio_status_string(status));
 }
 
 // -------- lifecycle ---------------------------------------------------------
-JNIEXPORT jlong JNICALL
-Java_com_biomech_runtime_NativeBridge_create(
-        JNIEnv* env, jobject, jstring xmlPath, jstring packageManifestJson,
-        jdouble intervalS, jboolean startRunning, jboolean emitQacc, jint fusimotorMode) {
+JNIEXPORT jlong JNICALL Java_com_biomech_runtime_NativeBridge_create(
+    JNIEnv* env, jobject, jstring xmlPath, jstring packageManifestJson, jdouble intervalS,
+    jboolean startRunning, jboolean emitQacc, jint fusimotorMode) {
     const std::string xml = jstr(env, xmlPath);
 
     BioConfig cfg;
@@ -205,14 +206,14 @@ Java_com_biomech_runtime_NativeBridge_create(
     cfg.struct_size = sizeof(BioConfig);
     cfg.abi_version_major = BIOMECH_ABI_VERSION_MAJOR;
     cfg.model_xml_path = xml.c_str();
-    cfg.model_mjb_path = nullptr;           // never the .mjb on Android
-    cfg.physics_timestep_s = 0.0;           // use the model's own <option timestep>
+    cfg.model_mjb_path = nullptr;  // never the .mjb on Android
+    cfg.physics_timestep_s = 0.0;  // use the model's own <option timestep>
     cfg.activation_interval_s = intervalS;
     cfg.clamp_policy = BIO_CLAMP_TO_RANGE;
     cfg.missing_input_policy = BIO_MISSING_HOLD_THEN_DECAY;
     cfg.start_running = startRunning ? 1u : 0u;
     cfg.emit_qacc = emitQacc ? 1u : 0u;
-    cfg.fusimotor_mode = static_cast<uint32_t>(fusimotorMode); // BioFusimotorMode; 0 = OFF
+    cfg.fusimotor_mode = static_cast<uint32_t>(fusimotorMode);  // BioFusimotorMode; 0 = OFF
 
     int status = BIO_OK;
     BioHandle* h = bio_create(&cfg, &status);
@@ -247,15 +248,18 @@ Java_com_biomech_runtime_NativeBridge_create(
     return reinterpret_cast<jlong>(rt.release());
 }
 
-JNIEXPORT jstring JNICALL
-Java_com_biomech_runtime_NativeBridge_manifestJson(JNIEnv* env, jobject, jlong handle) {
+JNIEXPORT jstring JNICALL Java_com_biomech_runtime_NativeBridge_manifestJson(JNIEnv* env, jobject,
+                                                                             jlong handle) {
     AndroidRuntime* rt = asRt(handle);
-    if (!rt) { throwBio(env, BIO_ERR_INVALID_ARGUMENT, "manifestJson"); return nullptr; }
+    if (!rt) {
+        throwBio(env, BIO_ERR_INVALID_ARGUMENT, "manifestJson");
+        return nullptr;
+    }
     return env->NewStringUTF(rt->runtime_manifest.c_str());
 }
 
-JNIEXPORT void JNICALL
-Java_com_biomech_runtime_NativeBridge_destroy(JNIEnv*, jobject, jlong handle) {
+JNIEXPORT void JNICALL Java_com_biomech_runtime_NativeBridge_destroy(JNIEnv*, jobject,
+                                                                     jlong handle) {
     AndroidRuntime* rt = asRt(handle);
     if (!rt) return;
     if (rt->writer) rt->writer->finalize();
@@ -264,10 +268,9 @@ Java_com_biomech_runtime_NativeBridge_destroy(JNIEnv*, jobject, jlong handle) {
 }
 
 // -------- activation input --------------------------------------------------
-JNIEXPORT jint JNICALL
-Java_com_biomech_runtime_NativeBridge_submitActivation(
-        JNIEnv* env, jobject, jlong handle, jlong sequence, jlong sourceTimeNs,
-        jfloatArray excitation, jbyteArray validityMask) {
+JNIEXPORT jint JNICALL Java_com_biomech_runtime_NativeBridge_submitActivation(
+    JNIEnv* env, jobject, jlong handle, jlong sequence, jlong sourceTimeNs, jfloatArray excitation,
+    jbyteArray validityMask) {
     AndroidRuntime* rt = asRt(handle);
     if (!rt || !excitation) return BIO_ERR_INVALID_ARGUMENT;
 
@@ -312,14 +315,12 @@ Java_com_biomech_runtime_NativeBridge_submitActivation(
 }
 
 // -------- state output ------------------------------------------------------
-JNIEXPORT jint JNICALL
-Java_com_biomech_runtime_NativeBridge_pollInto(
-        JNIEnv* env, jobject, jlong handle, jstring profile,
-        jlongArray header, jdoubleArray qpos, jdoubleArray qvel, jfloatArray ctrl,
-        jdoubleArray act, jdoubleArray actuatorForce, jdoubleArray qfrcActuator,
-        jdoubleArray tenLength, jdoubleArray tenVelocity, jdoubleArray sitePose,
-        jdoubleArray siteVel, jdoubleArray contactForce, jdoubleArray afferentIa,
-        jdoubleArray bodyPose) {
+JNIEXPORT jint JNICALL Java_com_biomech_runtime_NativeBridge_pollInto(
+    JNIEnv* env, jobject, jlong handle, jstring profile, jlongArray header, jdoubleArray qpos,
+    jdoubleArray qvel, jfloatArray ctrl, jdoubleArray act, jdoubleArray actuatorForce,
+    jdoubleArray qfrcActuator, jdoubleArray tenLength, jdoubleArray tenVelocity,
+    jdoubleArray sitePose, jdoubleArray siteVel, jdoubleArray contactForce, jdoubleArray afferentIa,
+    jdoubleArray bodyPose) {
     AndroidRuntime* rt = asRt(handle);
     if (!rt || !header) return BIO_ERR_INVALID_ARGUMENT;
 
@@ -379,8 +380,8 @@ Java_com_biomech_runtime_NativeBridge_pollInto(
                    static_cast<uint32_t>(rt->site_scratch.size()));
     }
     if (contactForce && sf.contact_force) {
-        biomech::runtime::copy_profile_contact_forces(p, sf.contact_force,
-                                                      sf.contact_force_count, rt->site_scratch);
+        biomech::runtime::copy_profile_contact_forces(p, sf.contact_force, sf.contact_force_count,
+                                                      rt->site_scratch);
         setDoubles(env, contactForce, rt->site_scratch.data(),
                    static_cast<uint32_t>(rt->site_scratch.size()));
     }
@@ -395,8 +396,8 @@ Java_com_biomech_runtime_NativeBridge_pollInto(
 // One-shot at load: the Kotlin side calls meshGeomCount(), then per geom
 // meshGeomInfo() (counts + body index + local transform) to size its buffers,
 // then meshGeomData() to fill them. All three read the cached BioMeshGeometry.
-JNIEXPORT jint JNICALL
-Java_com_biomech_runtime_NativeBridge_meshGeomCount(JNIEnv*, jobject, jlong handle) {
+JNIEXPORT jint JNICALL Java_com_biomech_runtime_NativeBridge_meshGeomCount(JNIEnv*, jobject,
+                                                                           jlong handle) {
     AndroidRuntime* rt = asRt(handle);
     if (!rt) return BIO_ERR_INVALID_ARGUMENT;
     return static_cast<jint>(ensureMeshGeom(rt).geom_count);
@@ -404,9 +405,10 @@ Java_com_biomech_runtime_NativeBridge_meshGeomCount(JNIEnv*, jobject, jlong hand
 
 // meta (>=3 ints): [bodyIndex, vertexCount, triangleCount]. xform (>=7 doubles):
 // [localPos x3, localQuatWxyz x4]. Returns BIO_OK or BIO_ERR_INVALID_ARGUMENT.
-JNIEXPORT jint JNICALL
-Java_com_biomech_runtime_NativeBridge_meshGeomInfo(
-        JNIEnv* env, jobject, jlong handle, jint index, jintArray meta, jdoubleArray xform) {
+JNIEXPORT jint JNICALL Java_com_biomech_runtime_NativeBridge_meshGeomInfo(JNIEnv* env, jobject,
+                                                                          jlong handle, jint index,
+                                                                          jintArray meta,
+                                                                          jdoubleArray xform) {
     AndroidRuntime* rt = asRt(handle);
     if (!rt || !meta || !xform) return BIO_ERR_INVALID_ARGUMENT;
     const BioMeshGeometry& mg = ensureMeshGeom(rt);
@@ -417,18 +419,18 @@ Java_com_biomech_runtime_NativeBridge_meshGeomInfo(
     jint m3[3] = {static_cast<jint>(g.body_index), static_cast<jint>(g.vertex_count),
                   static_cast<jint>(g.triangle_count)};
     env->SetIntArrayRegion(meta, 0, 3, m3);
-    double x7[7] = {g.local_pos[0], g.local_pos[1], g.local_pos[2],
-                    g.local_quat[0], g.local_quat[1], g.local_quat[2], g.local_quat[3]};
+    double x7[7] = {g.local_pos[0],  g.local_pos[1],  g.local_pos[2], g.local_quat[0],
+                    g.local_quat[1], g.local_quat[2], g.local_quat[3]};
     env->SetDoubleArrayRegion(xform, 0, 7, x7);
     return BIO_OK;
 }
 
 // vertices (>= 3*vertexCount floats) and indices (>= 3*triangleCount ints) are
 // filled from this geom's mesh-local storage. Bounded to each array's length.
-JNIEXPORT jint JNICALL
-Java_com_biomech_runtime_NativeBridge_meshGeomData(
-        JNIEnv* env, jobject, jlong handle, jint index, jfloatArray vertices,
-        jintArray indices) {
+JNIEXPORT jint JNICALL Java_com_biomech_runtime_NativeBridge_meshGeomData(JNIEnv* env, jobject,
+                                                                          jlong handle, jint index,
+                                                                          jfloatArray vertices,
+                                                                          jintArray indices) {
     AndroidRuntime* rt = asRt(handle);
     if (!rt) return BIO_ERR_INVALID_ARGUMENT;
     const BioMeshGeometry& mg = ensureMeshGeom(rt);
@@ -450,18 +452,16 @@ Java_com_biomech_runtime_NativeBridge_meshGeomData(
 }
 
 // -------- deterministic control --------------------------------------------
-JNIEXPORT jint JNICALL
-Java_com_biomech_runtime_NativeBridge_stepFrame(JNIEnv*, jobject, jlong handle, jint frames) {
+JNIEXPORT jint JNICALL Java_com_biomech_runtime_NativeBridge_stepFrame(JNIEnv*, jobject,
+                                                                       jlong handle, jint frames) {
     AndroidRuntime* rt = asRt(handle);
     if (!rt) return BIO_ERR_INVALID_ARGUMENT;
     return bio_step_frame(rt->h, static_cast<uint32_t>(frames));
 }
 
 // -------- extrinsic forces / scene / gravity (ABI minor 3) -----------------
-JNIEXPORT jint JNICALL
-Java_com_biomech_runtime_NativeBridge_setMocapPose(
-        JNIEnv* env, jobject, jlong handle, jint mocapIndex,
-        jdoubleArray pos, jdoubleArray quatWxyz) {
+JNIEXPORT jint JNICALL Java_com_biomech_runtime_NativeBridge_setMocapPose(
+    JNIEnv* env, jobject, jlong handle, jint mocapIndex, jdoubleArray pos, jdoubleArray quatWxyz) {
     AndroidRuntime* rt = asRt(handle);
     if (!rt || !pos || !quatWxyz) return BIO_ERR_INVALID_ARGUMENT;
     if (env->GetArrayLength(pos) < 3 || env->GetArrayLength(quatWxyz) < 4)
@@ -472,10 +472,8 @@ Java_com_biomech_runtime_NativeBridge_setMocapPose(
     return bio_set_mocap_pose(rt->h, static_cast<uint32_t>(mocapIndex), p, q);
 }
 
-JNIEXPORT jint JNICALL
-Java_com_biomech_runtime_NativeBridge_setBodyWrench(
-        JNIEnv* env, jobject, jlong handle, jint bodyIndex,
-        jdoubleArray force, jdoubleArray torque) {
+JNIEXPORT jint JNICALL Java_com_biomech_runtime_NativeBridge_setBodyWrench(
+    JNIEnv* env, jobject, jlong handle, jint bodyIndex, jdoubleArray force, jdoubleArray torque) {
     AndroidRuntime* rt = asRt(handle);
     if (!rt || !force || !torque) return BIO_ERR_INVALID_ARGUMENT;
     if (env->GetArrayLength(force) < 3 || env->GetArrayLength(torque) < 3)
@@ -486,9 +484,9 @@ Java_com_biomech_runtime_NativeBridge_setBodyWrench(
     return bio_set_body_wrench(rt->h, static_cast<uint32_t>(bodyIndex), f, t);
 }
 
-JNIEXPORT jint JNICALL
-Java_com_biomech_runtime_NativeBridge_setGravity(
-        JNIEnv* env, jobject, jlong handle, jdoubleArray gravity) {
+JNIEXPORT jint JNICALL Java_com_biomech_runtime_NativeBridge_setGravity(JNIEnv* env, jobject,
+                                                                        jlong handle,
+                                                                        jdoubleArray gravity) {
     AndroidRuntime* rt = asRt(handle);
     if (!rt || !gravity) return BIO_ERR_INVALID_ARGUMENT;
     if (env->GetArrayLength(gravity) < 3) return BIO_ERR_INVALID_ARGUMENT;
@@ -498,9 +496,9 @@ Java_com_biomech_runtime_NativeBridge_setGravity(
 }
 
 // -------- fusimotor (efferent) input for the afferent block -----------------
-JNIEXPORT jint JNICALL
-Java_com_biomech_runtime_NativeBridge_submitFusimotor(
-        JNIEnv* env, jobject, jlong handle, jfloatArray gamma) {
+JNIEXPORT jint JNICALL Java_com_biomech_runtime_NativeBridge_submitFusimotor(JNIEnv* env, jobject,
+                                                                             jlong handle,
+                                                                             jfloatArray gamma) {
     AndroidRuntime* rt = asRt(handle);
     if (!rt || !gamma) return BIO_ERR_INVALID_ARGUMENT;
     const jsize n = env->GetArrayLength(gamma);
@@ -514,10 +512,9 @@ Java_com_biomech_runtime_NativeBridge_submitFusimotor(
 // BioStatus: 0 == BIO_OK, -12 == BIO_ERR_INFEASIBLE (outActivation still filled
 // best-effort), negative else. The Kotlin wrapper decides what to throw. No
 // MuJoCo type crosses JNI; only double arrays, like the state copy-out.
-JNIEXPORT jint JNICALL
-Java_com_biomech_runtime_NativeBridge_inverseActivation(
-        JNIEnv* env, jobject, jlong handle, jdoubleArray qpos, jdoubleArray qvel,
-        jdoubleArray qacc, jdoubleArray outActivation) {
+JNIEXPORT jint JNICALL Java_com_biomech_runtime_NativeBridge_inverseActivation(
+    JNIEnv* env, jobject, jlong handle, jdoubleArray qpos, jdoubleArray qvel, jdoubleArray qacc,
+    jdoubleArray outActivation) {
     AndroidRuntime* rt = asRt(handle);
     if (!rt || !qpos || !outActivation) return BIO_ERR_INVALID_ARGUMENT;
 
@@ -545,19 +542,18 @@ Java_com_biomech_runtime_NativeBridge_inverseActivation(
     }
 
     std::vector<double> out(static_cast<size_t>(nu), 0.0);
-    int status = bio_inverse_activation(rt->h, qp.data(), static_cast<uint32_t>(nq), qvp, qap,
-                                        static_cast<uint32_t>(nv), out.data(),
-                                        static_cast<uint32_t>(nu));
+    int status =
+        bio_inverse_activation(rt->h, qp.data(), static_cast<uint32_t>(nq), qvp, qap,
+                               static_cast<uint32_t>(nv), out.data(), static_cast<uint32_t>(nu));
     // Write the (best-effort) activation back even on BIO_ERR_INFEASIBLE.
     if (status == BIO_OK || status == BIO_ERR_INFEASIBLE)
         env->SetDoubleArrayRegion(outActivation, 0, nu, out.data());
     return status;
 }
 
-JNIEXPORT jint JNICALL
-Java_com_biomech_runtime_NativeBridge_inverseActivationForJoints(
-        JNIEnv* env, jobject, jlong handle, jintArray jointIndex, jdoubleArray value,
-        jboolean normalized, jdoubleArray outActivation) {
+JNIEXPORT jint JNICALL Java_com_biomech_runtime_NativeBridge_inverseActivationForJoints(
+    JNIEnv* env, jobject, jlong handle, jintArray jointIndex, jdoubleArray value,
+    jboolean normalized, jdoubleArray outActivation) {
     AndroidRuntime* rt = asRt(handle);
     if (!rt || !outActivation) return BIO_ERR_INVALID_ARGUMENT;
 
@@ -588,11 +584,9 @@ Java_com_biomech_runtime_NativeBridge_inverseActivationForJoints(
 // activationWeights (nullable, length nu) and constrainedDofs (nullable, length
 // nv of 0/1) are optional. Fills outActivation (length nu) and returns the raw
 // BioStatus (best-effort filled on BIO_ERR_INFEASIBLE), like the inverse solves.
-JNIEXPORT jint JNICALL
-Java_com_biomech_runtime_NativeBridge_solveActivationForGeneralizedForce(
-        JNIEnv* env, jobject, jlong handle, jdoubleArray qpos, jdoubleArray qfrc,
-        jdoubleArray activationWeights, jbyteArray constrainedDofs,
-        jdoubleArray outActivation) {
+JNIEXPORT jint JNICALL Java_com_biomech_runtime_NativeBridge_solveActivationForGeneralizedForce(
+    JNIEnv* env, jobject, jlong handle, jdoubleArray qpos, jdoubleArray qfrc,
+    jdoubleArray activationWeights, jbyteArray constrainedDofs, jdoubleArray outActivation) {
     AndroidRuntime* rt = asRt(handle);
     if (!rt || !qpos || !qfrc || !outActivation) return BIO_ERR_INVALID_ARGUMENT;
 
@@ -628,16 +622,17 @@ Java_com_biomech_runtime_NativeBridge_solveActivationForGeneralizedForce(
 
     std::vector<double> out(static_cast<size_t>(nu), 0.0);
     int status = bio_solve_activation_for_generalized_force(
-        rt->h, qp.data(), static_cast<uint32_t>(nq), qf.data(),
-        static_cast<uint32_t>(nv), out.data(), static_cast<uint32_t>(nu), wp, cdp);
+        rt->h, qp.data(), static_cast<uint32_t>(nq), qf.data(), static_cast<uint32_t>(nv),
+        out.data(), static_cast<uint32_t>(nu), wp, cdp);
     if (status == BIO_OK || status == BIO_ERR_INFEASIBLE)
         env->SetDoubleArrayRegion(outActivation, 0, nu, out.data());
     return status;
 }
 
-JNIEXPORT jint JNICALL
-Java_com_biomech_runtime_NativeBridge_biasForce(
-        JNIEnv* env, jobject, jlong handle, jdoubleArray qpos, jdoubleArray outQfrc) {
+JNIEXPORT jint JNICALL Java_com_biomech_runtime_NativeBridge_biasForce(JNIEnv* env, jobject,
+                                                                       jlong handle,
+                                                                       jdoubleArray qpos,
+                                                                       jdoubleArray outQfrc) {
     AndroidRuntime* rt = asRt(handle);
     if (!rt || !qpos || !outQfrc) return BIO_ERR_INVALID_ARGUMENT;
     const jsize nq = env->GetArrayLength(qpos);
@@ -648,6 +643,137 @@ Java_com_biomech_runtime_NativeBridge_biasForce(
     int status = bio_bias_force(rt->h, qp.data(), static_cast<uint32_t>(nq), out.data(),
                                 static_cast<uint32_t>(nv));
     if (status == BIO_OK) env->SetDoubleArrayRegion(outQfrc, 0, nv, out.data());
+    return status;
+}
+
+// -------- buffered CMC activation trajectory (ABI minor 8) -----------------
+JNIEXPORT jint JNICALL Java_com_biomech_runtime_NativeBridge_solveCmcTrajectory(
+    JNIEnv* env, jobject, jlong handle, jint nframes, jint nq, jint nv, jdoubleArray qposFrames,
+    jlongArray timestampsNs, jdoubleArray qvelFrames, jdoubleArray qaccFrames,
+    jintArray subMovements, jint segmentationMode, jint smoothingWindow, jint polynomialOrder,
+    jdouble kp, jdouble kv, jdoubleArray activationWeights, jbyteArray constrainedDofs,
+    jdouble coContractionPrior, jint activationSubsteps, jint minSegmentFrames,
+    jdouble speedMinimaThreshold, jdoubleArray outActivation, jlongArray outFrameTimeNs,
+    jdoubleArray outTrackingResidual, jlongArray outDiagLong, jdoubleArray outDiagDouble) {
+    AndroidRuntime* rt = asRt(handle);
+    if (!rt || nframes < 0 || nq < 0 || nv < 0 || !qposFrames || !timestampsNs || !outActivation ||
+        !outFrameTimeNs || !outDiagLong || !outDiagDouble)
+        return BIO_ERR_INVALID_ARGUMENT;
+    const int64_t qpos_count = static_cast<int64_t>(nframes) * nq;
+    const int64_t state_count = static_cast<int64_t>(nframes) * nv;
+    if (qpos_count != env->GetArrayLength(qposFrames) ||
+        nframes != env->GetArrayLength(timestampsNs) ||
+        (qvelFrames && state_count != env->GetArrayLength(qvelFrames)) ||
+        (qaccFrames && state_count != env->GetArrayLength(qaccFrames)) ||
+        nframes != env->GetArrayLength(outFrameTimeNs) ||
+        (outTrackingResidual && nframes != env->GetArrayLength(outTrackingResidual)) ||
+        env->GetArrayLength(outDiagLong) < 10 || env->GetArrayLength(outDiagDouble) < 1)
+        return BIO_ERR_INVALID_ARGUMENT;
+    const jsize pair_values = subMovements ? env->GetArrayLength(subMovements) : 0;
+    if ((pair_values % 2) != 0) return BIO_ERR_INVALID_ARGUMENT;
+
+    std::vector<double> qpos(static_cast<size_t>(qpos_count));
+    std::vector<jlong> times(static_cast<size_t>(nframes));
+    env->GetDoubleArrayRegion(qposFrames, 0, static_cast<jsize>(qpos_count), qpos.data());
+    env->GetLongArrayRegion(timestampsNs, 0, nframes, times.data());
+    std::vector<double> qvel, qacc;
+    if (qvelFrames) {
+        qvel.resize(static_cast<size_t>(state_count));
+        env->GetDoubleArrayRegion(qvelFrames, 0, static_cast<jsize>(state_count), qvel.data());
+    }
+    if (qaccFrames) {
+        qacc.resize(static_cast<size_t>(state_count));
+        env->GetDoubleArrayRegion(qaccFrames, 0, static_cast<jsize>(state_count), qacc.data());
+    }
+
+    std::vector<BioSubMovement> segments(static_cast<size_t>(pair_values / 2));
+    if (pair_values > 0) {
+        std::vector<jint> pairs(static_cast<size_t>(pair_values));
+        env->GetIntArrayRegion(subMovements, 0, pair_values, pairs.data());
+        for (jsize i = 0; i < pair_values / 2; ++i) {
+            segments[static_cast<size_t>(i)].struct_size = sizeof(BioSubMovement);
+            segments[static_cast<size_t>(i)].start_frame = static_cast<uint32_t>(pairs[2 * i]);
+            segments[static_cast<size_t>(i)].end_frame = static_cast<uint32_t>(pairs[2 * i + 1]);
+        }
+    }
+
+    const jsize out_count = env->GetArrayLength(outActivation);
+    std::vector<double> activation(static_cast<size_t>(out_count), 0.0);
+    std::vector<double> residual(static_cast<size_t>(nframes), 0.0);
+    std::vector<int64_t> aligned_time(static_cast<size_t>(nframes), 0);
+
+    std::vector<double> weights;
+    if (activationWeights) {
+        const jsize count = env->GetArrayLength(activationWeights);
+        weights.resize(static_cast<size_t>(count));
+        env->GetDoubleArrayRegion(activationWeights, 0, count, weights.data());
+    }
+    std::vector<uint8_t> constrained;
+    if (constrainedDofs) {
+        const jsize count = env->GetArrayLength(constrainedDofs);
+        std::vector<jbyte> tmp(static_cast<size_t>(count));
+        env->GetByteArrayRegion(constrainedDofs, 0, count, tmp.data());
+        constrained.resize(static_cast<size_t>(count));
+        for (jsize i = 0; i < count; ++i)
+            constrained[static_cast<size_t>(i)] = static_cast<uint8_t>(tmp[static_cast<size_t>(i)]);
+    }
+
+    BioCmcTrajectoryInput input{};
+    input.struct_size = sizeof(input);
+    input.nframes = static_cast<uint32_t>(nframes);
+    input.nq = static_cast<uint32_t>(nq);
+    input.nv = static_cast<uint32_t>(nv);
+    input.qpos_frames = qpos.data();
+    input.timestamps_ns = reinterpret_cast<const int64_t*>(times.data());
+    input.qvel_frames = qvel.empty() ? nullptr : qvel.data();
+    input.qacc_frames = qacc.empty() ? nullptr : qacc.data();
+    input.sub_movement_count = static_cast<uint32_t>(segments.size());
+    input.sub_movements = segments.empty() ? nullptr : segments.data();
+
+    BioCmcOptions options{};
+    options.struct_size = sizeof(options);
+    options.smoothing_window = static_cast<uint32_t>(smoothingWindow);
+    options.polynomial_order = static_cast<uint32_t>(polynomialOrder);
+    options.segmentation_mode = static_cast<uint32_t>(segmentationMode);
+    options.kp = kp;
+    options.kv = kv;
+    options.activation_weights = weights.empty() ? nullptr : weights.data();
+    options.activation_weights_len = static_cast<uint32_t>(weights.size());
+    options.constrained_dofs = constrained.empty() ? nullptr : constrained.data();
+    options.constrained_dofs_len = static_cast<uint32_t>(constrained.size());
+    options.co_contraction_prior = coContractionPrior;
+    options.activation_substeps = static_cast<uint32_t>(activationSubsteps);
+    options.min_segment_frames = static_cast<uint32_t>(minSegmentFrames);
+    options.speed_minima_threshold = speedMinimaThreshold;
+
+    BioCmcDiagnostics diag{};
+    diag.struct_size = sizeof(diag);
+    const int status = bio_solve_cmc_trajectory(
+        rt->h, &input, &options, activation.data(), static_cast<uint32_t>(out_count),
+        outTrackingResidual ? residual.data() : nullptr,
+        outTrackingResidual ? static_cast<uint32_t>(nframes) : 0, aligned_time.data(), &diag);
+    if (status == BIO_OK || status == BIO_ERR_INFEASIBLE) {
+        env->SetDoubleArrayRegion(outActivation, 0, out_count, activation.data());
+        env->SetLongArrayRegion(outFrameTimeNs, 0, nframes,
+                                reinterpret_cast<const jlong*>(aligned_time.data()));
+        if (outTrackingResidual)
+            env->SetDoubleArrayRegion(outTrackingResidual, 0, nframes, residual.data());
+        const jlong longs[10] = {
+            static_cast<jlong>(diag.frame_count),
+            static_cast<jlong>(diag.actuator_count),
+            static_cast<jlong>(diag.sub_movement_count),
+            static_cast<jlong>(diag.infeasible_frame_count),
+            static_cast<jlong>(diag.saturated_actuator_count),
+            static_cast<jlong>(diag.analysis_lookahead_frames),
+            static_cast<jlong>(diag.first_input_time_ns),
+            static_cast<jlong>(diag.last_input_time_ns),
+            static_cast<jlong>(diag.analysis_latency_ns),
+            static_cast<jlong>(diag.model_generation),
+        };
+        env->SetLongArrayRegion(outDiagLong, 0, 10, longs);
+        const jdouble doubles[1] = {diag.tracking_residual_rms};
+        env->SetDoubleArrayRegion(outDiagDouble, 0, 1, doubles);
+    }
     return status;
 }
 
@@ -663,13 +789,11 @@ Java_com_biomech_runtime_NativeBridge_biasForce(
 //   modelGeneration]. outDiagDouble (>=3): [residualBefore, residualAfter,
 //   maxAbsDq]. outQpos (nq): the candidate qpos (only written on success).
 //   camera (>=11 or null): [fx, fy, cx, cy, qw, qx, qy, qz, tx, ty, tz].
-JNIEXPORT jlong JNICALL
-Java_com_biomech_runtime_NativeBridge_fitObservations(
-        JNIEnv* env, jobject, jlong handle, jint space, jlong captureTimeNs,
-        jintArray targetTypes, jintArray targetIds, jfloatArray points, jfloatArray confidences,
-        jdoubleArray camera, jint imageW, jint imageH, jint maxIter, jdouble damping,
-        jdouble convergenceEps, jlongArray outDiagLong, jdoubleArray outDiagDouble,
-        jdoubleArray outQpos, jintArray outStatus) {
+JNIEXPORT jlong JNICALL Java_com_biomech_runtime_NativeBridge_fitObservations(
+    JNIEnv* env, jobject, jlong handle, jint space, jlong captureTimeNs, jintArray targetTypes,
+    jintArray targetIds, jfloatArray points, jfloatArray confidences, jdoubleArray camera,
+    jint imageW, jint imageH, jint maxIter, jdouble damping, jdouble convergenceEps,
+    jlongArray outDiagLong, jdoubleArray outDiagDouble, jdoubleArray outQpos, jintArray outStatus) {
     auto setStatus = [&](int s) {
         if (outStatus && env->GetArrayLength(outStatus) >= 1) {
             jint v = s;
@@ -717,10 +841,16 @@ Java_com_biomech_runtime_NativeBridge_fitObservations(
         cam.struct_size = sizeof(cam);
         cam.image_width = static_cast<uint32_t>(imageW);
         cam.image_height = static_cast<uint32_t>(imageH);
-        cam.fx = c[0]; cam.fy = c[1]; cam.cx = c[2]; cam.cy = c[3];
-        cam.cam_from_world_quat[0] = c[4]; cam.cam_from_world_quat[1] = c[5];
-        cam.cam_from_world_quat[2] = c[6]; cam.cam_from_world_quat[3] = c[7];
-        cam.cam_from_world_pos[0] = c[8]; cam.cam_from_world_pos[1] = c[9];
+        cam.fx = c[0];
+        cam.fy = c[1];
+        cam.cx = c[2];
+        cam.cy = c[3];
+        cam.cam_from_world_quat[0] = c[4];
+        cam.cam_from_world_quat[1] = c[5];
+        cam.cam_from_world_quat[2] = c[6];
+        cam.cam_from_world_quat[3] = c[7];
+        cam.cam_from_world_pos[0] = c[8];
+        cam.cam_from_world_pos[1] = c[9];
         cam.cam_from_world_pos[2] = c[10];
         have_cam = true;
     }
@@ -772,12 +902,11 @@ Java_com_biomech_runtime_NativeBridge_fitObservations(
         if (bio_fit_candidate_get_qpos(cand, qp.data(), static_cast<uint32_t>(nq)) == BIO_OK)
             env->SetDoubleArrayRegion(outQpos, 0, nq, qp.data());
     }
-    return reinterpret_cast<jlong>(cand); // 0 when cand == nullptr
+    return reinterpret_cast<jlong>(cand);  // 0 when cand == nullptr
 }
 
-JNIEXPORT jint JNICALL
-Java_com_biomech_runtime_NativeBridge_applyFitCandidate(
-        JNIEnv*, jobject, jlong handle, jlong candidatePtr, jint jointLimitPolicy) {
+JNIEXPORT jint JNICALL Java_com_biomech_runtime_NativeBridge_applyFitCandidate(
+    JNIEnv*, jobject, jlong handle, jlong candidatePtr, jint jointLimitPolicy) {
     AndroidRuntime* rt = asRt(handle);
     if (!rt || candidatePtr == 0) return BIO_ERR_INVALID_ARGUMENT;
     return bio_apply_fit_candidate(rt->h, reinterpret_cast<BioFitCandidate*>(candidatePtr),
@@ -789,10 +918,11 @@ Java_com_biomech_runtime_NativeBridge_fitCandidateDestroy(JNIEnv*, jobject, jlon
     bio_fit_candidate_destroy(reinterpret_cast<BioFitCandidate*>(candidatePtr));
 }
 
-JNIEXPORT jint JNICALL
-Java_com_biomech_runtime_NativeBridge_reset(
-        JNIEnv*, jobject, jlong handle, jboolean useKeyframe, jint keyframeIndex,
-        jboolean start, jboolean clearCounters) {
+JNIEXPORT jint JNICALL Java_com_biomech_runtime_NativeBridge_reset(JNIEnv*, jobject, jlong handle,
+                                                                   jboolean useKeyframe,
+                                                                   jint keyframeIndex,
+                                                                   jboolean start,
+                                                                   jboolean clearCounters) {
     AndroidRuntime* rt = asRt(handle);
     if (!rt) return BIO_ERR_INVALID_ARGUMENT;
     BioResetOptions o;
@@ -806,16 +936,19 @@ Java_com_biomech_runtime_NativeBridge_reset(
 }
 
 // -------- save / restore ----------------------------------------------------
-JNIEXPORT jbyteArray JNICALL
-Java_com_biomech_runtime_NativeBridge_saveState(JNIEnv* env, jobject, jlong handle) {
+JNIEXPORT jbyteArray JNICALL Java_com_biomech_runtime_NativeBridge_saveState(JNIEnv* env, jobject,
+                                                                             jlong handle) {
     AndroidRuntime* rt = asRt(handle);
-    if (!rt) { throwBio(env, BIO_ERR_INVALID_ARGUMENT, "saveState"); return nullptr; }
+    if (!rt) {
+        throwBio(env, BIO_ERR_INVALID_ARGUMENT, "saveState");
+        return nullptr;
+    }
     BioSerializedState st;
     std::memset(&st, 0, sizeof(st));
     st.struct_size = sizeof(st);
     st.data = nullptr;
     st.size = 0;
-    int status = bio_save_state(rt->h, &st);   // query size
+    int status = bio_save_state(rt->h, &st);  // query size
     if (status != BIO_OK && status != BIO_ERR_SERIALIZE && st.size == 0) {
         throwBio(env, status, "saveState(size)");
         return nullptr;
@@ -823,16 +956,19 @@ Java_com_biomech_runtime_NativeBridge_saveState(JNIEnv* env, jobject, jlong hand
     std::vector<uint8_t> buf(st.size);
     st.data = buf.data();
     status = bio_save_state(rt->h, &st);
-    if (status != BIO_OK) { throwBio(env, status, "saveState"); return nullptr; }
+    if (status != BIO_OK) {
+        throwBio(env, status, "saveState");
+        return nullptr;
+    }
     jbyteArray out = env->NewByteArray(static_cast<jsize>(st.size));
     env->SetByteArrayRegion(out, 0, static_cast<jsize>(st.size),
                             reinterpret_cast<const jbyte*>(buf.data()));
     return out;
 }
 
-JNIEXPORT jint JNICALL
-Java_com_biomech_runtime_NativeBridge_restoreState(
-        JNIEnv* env, jobject, jlong handle, jbyteArray blob) {
+JNIEXPORT jint JNICALL Java_com_biomech_runtime_NativeBridge_restoreState(JNIEnv* env, jobject,
+                                                                          jlong handle,
+                                                                          jbyteArray blob) {
     AndroidRuntime* rt = asRt(handle);
     if (!rt || !blob) return BIO_ERR_INVALID_ARGUMENT;
     const jsize n = env->GetArrayLength(blob);
@@ -847,9 +983,8 @@ Java_com_biomech_runtime_NativeBridge_restoreState(
 }
 
 // -------- recording ---------------------------------------------------------
-JNIEXPORT jint JNICALL
-Java_com_biomech_runtime_NativeBridge_startRecording(
-        JNIEnv* env, jobject, jlong handle, jstring path, jboolean recordApplied) {
+JNIEXPORT jint JNICALL Java_com_biomech_runtime_NativeBridge_startRecording(
+    JNIEnv* env, jobject, jlong handle, jstring path, jboolean recordApplied) {
     AndroidRuntime* rt = asRt(handle);
     if (!rt) return BIO_ERR_INVALID_ARGUMENT;
     if (rt->writer) rt->writer->finalize();
@@ -872,8 +1007,8 @@ Java_com_biomech_runtime_NativeBridge_startRecording(
     return BIO_OK;
 }
 
-JNIEXPORT jint JNICALL
-Java_com_biomech_runtime_NativeBridge_stopRecording(JNIEnv*, jobject, jlong handle) {
+JNIEXPORT jint JNICALL Java_com_biomech_runtime_NativeBridge_stopRecording(JNIEnv*, jobject,
+                                                                           jlong handle) {
     AndroidRuntime* rt = asRt(handle);
     if (!rt || !rt->writer) return BIO_ERR_NOT_RUNNING;
     bool ok = rt->writer->finalize();
@@ -885,8 +1020,8 @@ Java_com_biomech_runtime_NativeBridge_stopRecording(JNIEnv*, jobject, jlong hand
 // Replay reader -- exposed as an independent native handle so the sample can
 // drive lockstep/real-time replay while polling state each frame.
 // ============================================================================
-JNIEXPORT jlong JNICALL
-Java_com_biomech_runtime_NativeBridge_replayLoad(JNIEnv* env, jobject, jstring path) {
+JNIEXPORT jlong JNICALL Java_com_biomech_runtime_NativeBridge_replayLoad(JNIEnv* env, jobject,
+                                                                         jstring path) {
     auto reader = std::make_unique<biomech::replay::RecordingReader>();
     biomech::replay::ReadStatus rs = reader->load(jstr(env, path));
     // Even Truncated/CrcMismatch keep decoded frames; only hard errors return 0.
@@ -901,9 +1036,9 @@ Java_com_biomech_runtime_NativeBridge_replayLoad(JNIEnv* env, jobject, jstring p
 
 // info[0]=readStatus, [1]=channelCount, [2]=frameCount, [3]=footerPresent(0/1),
 // [4]=Double.doubleToRawLongBits(activation_interval_s)
-JNIEXPORT jstring JNICALL
-Java_com_biomech_runtime_NativeBridge_replayInfo(
-        JNIEnv* env, jobject, jlong replayHandle, jlongArray info) {
+JNIEXPORT jstring JNICALL Java_com_biomech_runtime_NativeBridge_replayInfo(JNIEnv* env, jobject,
+                                                                           jlong replayHandle,
+                                                                           jlongArray info) {
     auto* r = reinterpret_cast<biomech::replay::RecordingReader*>(replayHandle);
     if (!r) return nullptr;
     const auto& h = r->header();
@@ -922,10 +1057,8 @@ Java_com_biomech_runtime_NativeBridge_replayInfo(
 
 // Copy frame `index` into meta[0]=sequence, meta[1]=source_time_ns and the
 // excitation array. Returns channel_count, or negative on out-of-range.
-JNIEXPORT jint JNICALL
-Java_com_biomech_runtime_NativeBridge_replayFrame(
-        JNIEnv* env, jobject, jlong replayHandle, jint index, jlongArray meta,
-        jfloatArray excitation) {
+JNIEXPORT jint JNICALL Java_com_biomech_runtime_NativeBridge_replayFrame(
+    JNIEnv* env, jobject, jlong replayHandle, jint index, jlongArray meta, jfloatArray excitation) {
     auto* r = reinterpret_cast<biomech::replay::RecordingReader*>(replayHandle);
     if (!r) return -1;
     auto frames = r->frames();
@@ -933,13 +1066,12 @@ Java_com_biomech_runtime_NativeBridge_replayFrame(
     const auto& f = frames[index];
     jlong m[2] = {static_cast<jlong>(f.sequence), f.source_time_ns};
     env->SetLongArrayRegion(meta, 0, 2, m);
-    setFloats(env, excitation, f.excitation.data(),
-              static_cast<uint32_t>(f.excitation.size()));
+    setFloats(env, excitation, f.excitation.data(), static_cast<uint32_t>(f.excitation.size()));
     return static_cast<jint>(f.excitation.size());
 }
 
-JNIEXPORT void JNICALL
-Java_com_biomech_runtime_NativeBridge_replayClose(JNIEnv*, jobject, jlong replayHandle) {
+JNIEXPORT void JNICALL Java_com_biomech_runtime_NativeBridge_replayClose(JNIEnv*, jobject,
+                                                                         jlong replayHandle) {
     delete reinterpret_cast<biomech::replay::RecordingReader*>(replayHandle);
 }
 
@@ -950,8 +1082,8 @@ Java_com_biomech_runtime_NativeBridge_replayClose(JNIEnv*, jobject, jlong replay
 // instrumented test can assert the native math survived the cross-compile.
 // Returns "OK" or "FAIL: <reason>".
 // ============================================================================
-JNIEXPORT jstring JNICALL
-Java_com_biomech_runtime_NativeBridge_selfTest(JNIEnv* env, jobject, jstring tmpDir) {
+JNIEXPORT jstring JNICALL Java_com_biomech_runtime_NativeBridge_selfTest(JNIEnv* env, jobject,
+                                                                         jstring tmpDir) {
     std::string reason;
 
     // 1) Substep scheduler: 10 ms interval / 2 ms timestep => exactly 5 substeps,
@@ -962,10 +1094,12 @@ Java_com_biomech_runtime_NativeBridge_selfTest(JNIEnv* env, jobject, jstring tmp
             reason = "scheduler nominal/exact wrong";
         } else {
             for (int i = 0; i < 1000; ++i) {
-                if (s.steps_for_next_frame() != 5) { reason = "scheduler step count != 5"; break; }
+                if (s.steps_for_next_frame() != 5) {
+                    reason = "scheduler step count != 5";
+                    break;
+                }
             }
-            if (reason.empty() && (s.total_steps() != 5000 ||
-                                   std::abs(s.drift_s()) > 1e-9)) {
+            if (reason.empty() && (s.total_steps() != 5000 || std::abs(s.drift_s()) > 1e-9)) {
                 reason = "scheduler drift nonzero";
             }
         }
@@ -1002,7 +1136,8 @@ Java_com_biomech_runtime_NativeBridge_selfTest(JNIEnv* env, jobject, jstring tmp
                 reason = std::string("reader status ") + biomech::replay::read_status_string(st);
             } else if (r.frames().size() != 50) {
                 reason = "reader frame count mismatch";
-            } else if (r.frames()[10].excitation[0] < 0.099f || r.frames()[10].excitation[0] > 0.101f) {
+            } else if (r.frames()[10].excitation[0] < 0.099f ||
+                       r.frames()[10].excitation[0] > 0.101f) {
                 reason = "reader excitation mismatch";
             }
         }

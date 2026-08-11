@@ -109,6 +109,37 @@ internal object NativeBridge {
 
     external fun biasForce(handle: Long, qpos: DoubleArray, outQfrc: DoubleArray): Int
 
+    // Buffered CMC activation-trajectory analysis (ABI minor 8). qpos/qvel/qacc
+    // are flattened row-major primitive arrays; subMovements is flattened
+    // inclusive [start,end] pairs. outDiagLong>=10 and outDiagDouble>=1.
+    external fun solveCmcTrajectory(
+        handle: Long,
+        nframes: Int,
+        nq: Int,
+        nv: Int,
+        qposFrames: DoubleArray,
+        timestampsNs: LongArray,
+        qvelFrames: DoubleArray?,
+        qaccFrames: DoubleArray?,
+        subMovements: IntArray?,
+        segmentationMode: Int,
+        smoothingWindow: Int,
+        polynomialOrder: Int,
+        kp: Double,
+        kv: Double,
+        activationWeights: DoubleArray?,
+        constrainedDofs: ByteArray?,
+        coContractionPrior: Double,
+        activationSubsteps: Int,
+        minSegmentFrames: Int,
+        speedMinimaThreshold: Double,
+        outActivation: DoubleArray,
+        outFrameTimeNs: LongArray,
+        outTrackingResidual: DoubleArray?,
+        outDiagLong: LongArray,
+        outDiagDouble: DoubleArray,
+    ): Int
+
     // External kinematic fit (ABI minor 7). fitObservations returns the OWNED native
     // candidate handle (0 on error) and copies diagnostics + the proposed qpos into
     // the caller arrays. Observations are passed as dependency-light parallel arrays

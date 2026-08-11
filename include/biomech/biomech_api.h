@@ -27,15 +27,15 @@
 #include <stdint.h>
 
 #if defined(_WIN32)
-#  if defined(BIOMECH_BUILD_DLL)
-#    define BIOMECH_API __declspec(dllexport)
-#  elif defined(BIOMECH_USE_DLL)
-#    define BIOMECH_API __declspec(dllimport)
-#  else
-#    define BIOMECH_API
-#  endif
+#if defined(BIOMECH_BUILD_DLL)
+#define BIOMECH_API __declspec(dllexport)
+#elif defined(BIOMECH_USE_DLL)
+#define BIOMECH_API __declspec(dllimport)
 #else
-#  define BIOMECH_API __attribute__((visibility("default")))
+#define BIOMECH_API
+#endif
+#else
+#define BIOMECH_API __attribute__((visibility("default")))
 #endif
 
 #ifdef __cplusplus
@@ -46,7 +46,7 @@ extern "C" {
  * Versioning
  * -------------------------------------------------------------------------- */
 #define BIOMECH_ABI_VERSION_MAJOR 0
-#define BIOMECH_ABI_VERSION_MINOR 7
+#define BIOMECH_ABI_VERSION_MINOR 8
 #define BIOMECH_ABI_VERSION_PATCH 0
 
 /* Returns the ABI version the loaded library was built with, packed as
@@ -63,19 +63,19 @@ BIOMECH_API const char* bio_build_string(void);
  * negative BioStatus otherwise. bio_status_string() maps a code to text.
  * -------------------------------------------------------------------------- */
 typedef enum BioStatus {
-    BIO_OK                     =  0,
-    BIO_ERR_INVALID_ARGUMENT   = -1,  /* NULL pointer, bad size, out of range   */
-    BIO_ERR_ABI_MISMATCH       = -2,  /* config->abi_version_major mismatch     */
-    BIO_ERR_MODEL_LOAD         = -3,  /* MJCF/MJB failed to load or compile     */
-    BIO_ERR_MANIFEST_TRUNCATED = -4,  /* provided buffer too small; *size set   */
-    BIO_ERR_CHANNEL_MISMATCH   = -5,  /* activation channel_count != model      */
-    BIO_ERR_STALE_FRAME        = -6,  /* sequence not increasing / too old      */
-    BIO_ERR_NO_STATE           = -7,  /* poll before any snapshot produced      */
-    BIO_ERR_SERIALIZE          = -8,  /* save/restore buffer or version problem */
-    BIO_ERR_NUMERICAL          = -9,  /* mjWarning / NaN / diverged state       */
-    BIO_ERR_NOT_RUNNING        = -10, /* handle stopped or never started        */
-    BIO_ERR_INTERNAL           = -11,
-    BIO_ERR_INFEASIBLE         = -12  /* inverse solve: target unreachable (ABI 4)*/
+    BIO_OK = 0,
+    BIO_ERR_INVALID_ARGUMENT = -1,   /* NULL pointer, bad size, out of range   */
+    BIO_ERR_ABI_MISMATCH = -2,       /* config->abi_version_major mismatch     */
+    BIO_ERR_MODEL_LOAD = -3,         /* MJCF/MJB failed to load or compile     */
+    BIO_ERR_MANIFEST_TRUNCATED = -4, /* provided buffer too small; *size set   */
+    BIO_ERR_CHANNEL_MISMATCH = -5,   /* activation channel_count != model      */
+    BIO_ERR_STALE_FRAME = -6,        /* sequence not increasing / too old      */
+    BIO_ERR_NO_STATE = -7,           /* poll before any snapshot produced      */
+    BIO_ERR_SERIALIZE = -8,          /* save/restore buffer or version problem */
+    BIO_ERR_NUMERICAL = -9,          /* mjWarning / NaN / diverged state       */
+    BIO_ERR_NOT_RUNNING = -10,       /* handle stopped or never started        */
+    BIO_ERR_INTERNAL = -11,
+    BIO_ERR_INFEASIBLE = -12 /* inverse solve: target unreachable (ABI 4)*/
 } BioStatus;
 
 /* Never NULL; static storage. */
@@ -87,8 +87,8 @@ BIOMECH_API const char* bio_status_string(int status);
 
 /* What to do with excitation values outside [minimum, maximum]. */
 typedef enum BioClampPolicy {
-    BIO_CLAMP_TO_RANGE     = 0,  /* clamp each channel into its declared range  */
-    BIO_REJECT_FRAME       = 1   /* drop the whole frame; increment dropped ctr */
+    BIO_CLAMP_TO_RANGE = 0, /* clamp each channel into its declared range  */
+    BIO_REJECT_FRAME = 1    /* drop the whole frame; increment dropped ctr */
 } BioClampPolicy;
 
 /* What to do when no fresh activation frame has arrived. The default safe
@@ -96,9 +96,9 @@ typedef enum BioClampPolicy {
  * toward zero. */
 typedef enum BioMissingInputPolicy {
     BIO_MISSING_HOLD_THEN_DECAY = 0, /* default: hold grace_ms, then exp decay  */
-    BIO_MISSING_HOLD            = 1, /* hold last activation indefinitely        */
-    BIO_MISSING_DECAY           = 2, /* decay toward zero immediately            */
-    BIO_MISSING_ZERO            = 3  /* snap to zero immediately                 */
+    BIO_MISSING_HOLD = 1,            /* hold last activation indefinitely        */
+    BIO_MISSING_DECAY = 2,           /* decay toward zero immediately            */
+    BIO_MISSING_ZERO = 3             /* snap to zero immediately                 */
 } BioMissingInputPolicy;
 
 /* How the muscle-spindle (group-Ia) afferent block is driven (ABI minor 3). The
@@ -107,10 +107,10 @@ typedef enum BioMissingInputPolicy {
  * every afferent_ia entry as NaN and the block flagged unavailable. See
  * docs/extrinsic_forces_and_afferents.md and src/afferent/spindle.hpp. */
 typedef enum BioFusimotorMode {
-    BIO_FUSIMOTOR_OFF         = 0, /* afferent block disabled (afferent_ia = NaN)   */
+    BIO_FUSIMOTOR_OFF = 0,         /* afferent block disabled (afferent_ia = NaN)   */
     BIO_FUSIMOTOR_STATIC_BIAS = 1, /* fixed static fusimotor bias only              */
-    BIO_FUSIMOTOR_FROM_ALPHA  = 2, /* dynamic term derived from ctrl/excitation     */
-    BIO_FUSIMOTOR_EXPLICIT    = 3  /* caller supplies per-spindle gamma each frame  */
+    BIO_FUSIMOTOR_FROM_ALPHA = 2,  /* dynamic term derived from ctrl/excitation     */
+    BIO_FUSIMOTOR_EXPLICIT = 3     /* caller supplies per-spindle gamma each frame  */
 } BioFusimotorMode;
 
 /* --------------------------------------------------------------------------
@@ -154,7 +154,7 @@ typedef struct BioConfig {
     uint32_t substeps_per_frame;
 
     /* Input handling. */
-    BioClampPolicy        clamp_policy;
+    BioClampPolicy clamp_policy;
     BioMissingInputPolicy missing_input_policy;
     /* Grace period (ms) for BIO_MISSING_HOLD_THEN_DECAY before decay begins.
      * 0 => default of 30 ms. */
@@ -203,12 +203,12 @@ typedef struct BioConfig {
  *     surfaced in the next StateFrame (applied_wall_ns / input_age_ns).
  * -------------------------------------------------------------------------- */
 typedef struct BioActivationFrame {
-    uint64_t       sequence;        /* strictly increasing per stream          */
-    int64_t        source_time_ns;  /* upstream capture time, CLOCK epoch       */
-    uint32_t       channel_count;   /* must equal manifest activation count     */
-    uint32_t       _pad;
-    const float*   excitation;      /* channel_count values, normally [0,1]     */
-    const uint8_t* validity_mask;   /* optional; channel_count bytes, 0 = hold  */
+    uint64_t sequence;      /* strictly increasing per stream          */
+    int64_t source_time_ns; /* upstream capture time, CLOCK epoch       */
+    uint32_t channel_count; /* must equal manifest activation count     */
+    uint32_t _pad;
+    const float* excitation;      /* channel_count values, normally [0,1]     */
+    const uint8_t* validity_mask; /* optional; channel_count bytes, 0 = hold  */
 } BioActivationFrame;
 
 /* --------------------------------------------------------------------------
@@ -223,50 +223,63 @@ typedef struct BioActivationFrame {
  * bio_get_manifest and documented in docs/state_fields.md.
  * -------------------------------------------------------------------------- */
 typedef struct BioStateFrame {
-    uint32_t struct_size;           /* set by caller to sizeof(BioStateFrame)  */
-    uint32_t flags;                 /* BioStateFlags bitfield                    */
+    uint32_t struct_size; /* set by caller to sizeof(BioStateFrame)  */
+    uint32_t flags;       /* BioStateFlags bitfield                    */
 
     /* Provenance / timing (all nanoseconds unless noted). */
-    uint64_t applied_sequence;      /* input sequence most recently applied     */
-    int64_t  input_source_time_ns;  /* source_time_ns of that input             */
-    int64_t  applied_wall_ns;       /* when it was written to ctrl              */
-    int64_t  sim_time_ns;           /* physics clock (integer ns of sim time)   */
-    double   sim_time_s;            /* physics clock in seconds (mjData.time)   */
-    int64_t  produced_wall_ns;      /* when this snapshot was produced          */
-    int64_t  input_age_ns;          /* produced_wall_ns - input_source_time_ns  */
+    uint64_t applied_sequence;    /* input sequence most recently applied     */
+    int64_t input_source_time_ns; /* source_time_ns of that input             */
+    int64_t applied_wall_ns;      /* when it was written to ctrl              */
+    int64_t sim_time_ns;          /* physics clock (integer ns of sim time)   */
+    double sim_time_s;            /* physics clock in seconds (mjData.time)   */
+    int64_t produced_wall_ns;     /* when this snapshot was produced          */
+    int64_t input_age_ns;         /* produced_wall_ns - input_source_time_ns  */
 
     /* Counters (monotonic since last reset). */
-    uint64_t frame_index;           /* snapshot counter                         */
-    uint64_t dropped_input_count;   /* stale/out-of-order/rejected frames       */
-    uint64_t output_overrun_count;  /* snapshots the consumer failed to poll    */
-    uint64_t deadline_miss_count;   /* physics steps that missed their deadline */
+    uint64_t frame_index;          /* snapshot counter                         */
+    uint64_t dropped_input_count;  /* stale/out-of-order/rejected frames       */
+    uint64_t output_overrun_count; /* snapshots the consumer failed to poll    */
+    uint64_t deadline_miss_count;  /* physics steps that missed their deadline */
     uint64_t numerical_warning_count;
 
     /* Core kinematic/dynamic state. Pointers borrow internal storage. */
-    const double* qpos;             uint32_t qpos_count;   /* generalized pos   */
-    const double* qvel;             uint32_t qvel_count;   /* generalized vel   */
-    const double* qacc;             uint32_t qacc_count;   /* 0 unless emit_qacc*/
+    const double* qpos;
+    uint32_t qpos_count; /* generalized pos   */
+    const double* qvel;
+    uint32_t qvel_count; /* generalized vel   */
+    const double* qacc;
+    uint32_t qacc_count; /* 0 unless emit_qacc*/
 
-    const float*  ctrl;             uint32_t ctrl_count;   /* last excitation    */
-    const double* act;              uint32_t act_count;    /* muscle activation  */
-    const double* actuator_force;   uint32_t actuator_force_count;
-    const double* qfrc_actuator;    uint32_t qfrc_actuator_count; /* joint torque*/
-    const double* ten_length;       uint32_t ten_length_count;
-    const double* ten_velocity;     uint32_t ten_velocity_count;
+    const float* ctrl;
+    uint32_t ctrl_count; /* last excitation    */
+    const double* act;
+    uint32_t act_count; /* muscle activation  */
+    const double* actuator_force;
+    uint32_t actuator_force_count;
+    const double* qfrc_actuator;
+    uint32_t qfrc_actuator_count; /* joint torque*/
+    const double* ten_length;
+    uint32_t ten_length_count;
+    const double* ten_velocity;
+    uint32_t ten_velocity_count;
 
     /* Selected Cartesian poses: 7 doubles per site (px,py,pz, qw,qx,qy,qz),
      * world frame. Which sites are included is fixed at create time and listed
      * in the manifest (palm, wrist, fingertips). */
-    const double* site_pose;        uint32_t site_pose_count;   /* = 7 * nsite  */
+    const double* site_pose;
+    uint32_t site_pose_count; /* = 7 * nsite  */
     /* Selected Cartesian velocities: 6 doubles per site (vx,vy,vz, wx,wy,wz). */
-    const double* site_vel;         uint32_t site_vel_count;    /* = 6 * nsite  */
+    const double* site_vel;
+    uint32_t site_vel_count; /* = 6 * nsite  */
 
     /* Contact-force summaries at configured sites (fingertips, palm):
      * 3 doubles per site (fx,fy,fz) resolved in world frame. */
-    const double* contact_force;    uint32_t contact_force_count; /* = 3 * nsite*/
+    const double* contact_force;
+    uint32_t contact_force_count; /* = 3 * nsite*/
 
     /* Raw configured MuJoCo sensor outputs (mjData.sensordata), passthrough. */
-    const double* sensordata;       uint32_t sensordata_count;
+    const double* sensordata;
+    uint32_t sensordata_count;
 
     /* ---- ABI minor 3 (appended; size-gated on struct_size) -----------------
      * Estimated group-Ia (muscle-spindle) afferent firing rate, one value per
@@ -276,7 +289,8 @@ typedef struct BioStateFrame {
      * BIO_FUSIMOTOR_OFF (afferent block disabled). These pointers are written
      * only when the caller's struct_size is large enough to hold them; a caller
      * compiled against ABI minor <= 2 (smaller struct) never sees them. */
-    const double* afferent_ia;      uint32_t afferent_ia_count;
+    const double* afferent_ia;
+    uint32_t afferent_ia_count;
 
     /* ---- ABI minor 6 (appended; size-gated on struct_size) -----------------
      * Per-MuJoCo-body world pose: 7 doubles per body (px,py,pz, qw,qx,qy,qz),
@@ -289,15 +303,16 @@ typedef struct BioStateFrame {
      * packaged per-bone meshes to the live pose. Written only when the caller's
      * struct_size is large enough to hold it; a caller compiled against ABI minor
      * <= 5 (smaller struct) never sees it. */
-    const double* body_pose;        uint32_t body_pose_count;   /* = 7 * nbody */
+    const double* body_pose;
+    uint32_t body_pose_count; /* = 7 * nbody */
 } BioStateFrame;
 
 typedef enum BioStateFlags {
-    BIO_STATE_VALID          = 1u << 0, /* snapshot is well-formed              */
-    BIO_STATE_MISSING_INPUT  = 1u << 1, /* holding/decaying (no fresh input)    */
-    BIO_STATE_DECAYING       = 1u << 2, /* actively decaying toward zero        */
+    BIO_STATE_VALID = 1u << 0,          /* snapshot is well-formed              */
+    BIO_STATE_MISSING_INPUT = 1u << 1,  /* holding/decaying (no fresh input)    */
+    BIO_STATE_DECAYING = 1u << 2,       /* actively decaying toward zero        */
     BIO_STATE_NUMERICAL_WARN = 1u << 3, /* an mjWarning fired this interval     */
-    BIO_STATE_DIVERGED       = 1u << 4  /* NaN/Inf detected; sim halted         */
+    BIO_STATE_DIVERGED = 1u << 4        /* NaN/Inf detected; sim halted         */
 } BioStateFlags;
 
 /* --------------------------------------------------------------------------
@@ -322,8 +337,8 @@ typedef struct BioResetOptions {
 typedef struct BioSerializedState {
     uint32_t struct_size;
     uint32_t format_version;
-    uint8_t* data;      /* caller-owned buffer, or NULL to query size */
-    size_t   size;      /* in: capacity; out: bytes needed/written    */
+    uint8_t* data; /* caller-owned buffer, or NULL to query size */
+    size_t size;   /* in: capacity; out: bytes needed/written    */
 } BioSerializedState;
 
 /* --------------------------------------------------------------------------
@@ -405,8 +420,8 @@ BIOMECH_API int bio_step_frame(BioHandle* h, uint32_t frames);
  * not be normalized (the runtime normalizes it). Applied at the next step
  * boundary; persists until changed. Returns BIO_ERR_INVALID_ARGUMENT for a bad
  * handle/pointer or an out-of-range index. */
-BIOMECH_API int bio_set_mocap_pose(BioHandle* h, uint32_t mocap_index,
-                                   const double pos[3], const double quat_wxyz[4]);
+BIOMECH_API int bio_set_mocap_pose(BioHandle* h, uint32_t mocap_index, const double pos[3],
+                                   const double quat_wxyz[4]);
 
 /* Apply a persistent external wrench (force + torque) to a body in the world
  * frame (writes mjData.xfrc_applied). All-zero clears it. This is the general
@@ -415,8 +430,8 @@ BIOMECH_API int bio_set_mocap_pose(BioHandle* h, uint32_t mocap_index,
  * manifest "bodies" list (0 = world; rejected). MuJoCo does not auto-clear
  * xfrc_applied, so a held load persists correctly across frames until changed.
  * Returns BIO_ERR_INVALID_ARGUMENT for a bad handle/pointer or index. */
-BIOMECH_API int bio_set_body_wrench(BioHandle* h, uint32_t body_index,
-                                    const double force[3], const double torque[3]);
+BIOMECH_API int bio_set_body_wrench(BioHandle* h, uint32_t body_index, const double force[3],
+                                    const double torque[3]);
 
 /* Override the global gravity vector (m/s^2), writing mjModel.opt.gravity. Safe
  * to mutate between steps under the sim mutex. Returns BIO_ERR_INVALID_ARGUMENT
@@ -476,8 +491,7 @@ BIOMECH_API int bio_submit_fusimotor(BioHandle* h, const float* gamma, uint32_t 
  * rest). nq must equal the model nq, nv must equal the model nv, and nu must equal
  * channelCount, or BIO_ERR_INVALID_ARGUMENT is returned. Returns BIO_OK,
  * BIO_ERR_INFEASIBLE (result still written), or BIO_ERR_INVALID_ARGUMENT. */
-BIOMECH_API int bio_inverse_activation(BioHandle* h,
-                                       const double* qpos, uint32_t nq,
+BIOMECH_API int bio_inverse_activation(BioHandle* h, const double* qpos, uint32_t nq,
                                        const double* qvel /*or NULL*/,
                                        const double* qacc /*or NULL*/, uint32_t nv,
                                        double* out_activation, uint32_t nu);
@@ -493,10 +507,10 @@ BIOMECH_API int bio_inverse_activation(BioHandle* h,
  * absolute joint coordinate (radians for hinge, metres for slide). out_activation
  * has length nu. Returns BIO_OK, BIO_ERR_INFEASIBLE (result still written), or
  * BIO_ERR_INVALID_ARGUMENT. */
-BIOMECH_API int bio_inverse_activation_for_joints(BioHandle* h,
-                                                  const uint32_t* joint_index, const double* value,
-                                                  uint32_t count, int normalized,
-                                                  double* out_activation, uint32_t nu);
+BIOMECH_API int bio_inverse_activation_for_joints(BioHandle* h, const uint32_t* joint_index,
+                                                  const double* value, uint32_t count,
+                                                  int normalized, double* out_activation,
+                                                  uint32_t nu);
 
 /* --------------------------------------------------------------------------
  * Torque-target activation solve (ABI minor 5).
@@ -549,9 +563,8 @@ BIOMECH_API int bio_inverse_activation_for_joints(BioHandle* h,
  * Returns BIO_OK, BIO_ERR_INFEASIBLE (result still written), or
  * BIO_ERR_INVALID_ARGUMENT. */
 BIOMECH_API int bio_solve_activation_for_generalized_force(
-    BioHandle* h, const double* qpos, uint32_t nq,
-    const double* qfrc, uint32_t nv, double* out_activation, uint32_t nu,
-    const double* activation_weights /*or NULL*/,
+    BioHandle* h, const double* qpos, uint32_t nq, const double* qfrc, uint32_t nv,
+    double* out_activation, uint32_t nu, const double* activation_weights /*or NULL*/,
     const uint8_t* constrained_dofs /*or NULL: all constrained*/);
 
 /* Convenience: the gravity + passive (bias) generalized force that holds the model
@@ -560,8 +573,8 @@ BIOMECH_API int bio_solve_activation_for_generalized_force(
  * (qfrc_target = bias + tau). Writes nv values into out_qfrc. nq must equal model
  * nq and nv model nv, else BIO_ERR_INVALID_ARGUMENT. Returns BIO_OK or
  * BIO_ERR_INVALID_ARGUMENT. */
-BIOMECH_API int bio_bias_force(BioHandle* h, const double* qpos, uint32_t nq,
-                               double* out_qfrc, uint32_t nv);
+BIOMECH_API int bio_bias_force(BioHandle* h, const double* qpos, uint32_t nq, double* out_qfrc,
+                               uint32_t nv);
 
 /* --------------------------------------------------------------------------
  * Render mesh geometry export (ABI minor 6).
@@ -582,22 +595,22 @@ BIOMECH_API int bio_bias_force(BioHandle* h, const double* qpos, uint32_t nq,
  * geom's own `vertices` block (mesh-local, exactly as MuJoCo stores mesh_face),
  * so index k addresses vertices[3*k .. 3*k+2] directly -- no global offset. */
 typedef struct BioMeshGeom {
-    uint32_t       body_index;   /* owning MuJoCo body id (mjModel.geom_bodyid)  */
-    uint32_t       geom_index;   /* the source geom id (mjModel geom order)      */
-    double         local_pos[3]; /* geom frame position rel. to its body         */
-    double         local_quat[4];/* geom frame orientation (w,x,y,z) rel. to body*/
-    const float*   vertices;     /* 3 * vertex_count floats, mesh-local xyz      */
-    uint32_t       vertex_count; /* vertices (each 3 floats)                     */
-    const int32_t* indices;      /* 3 * triangle_count ints, local vertex ids    */
-    uint32_t       triangle_count;/* triangles (each 3 ints)                     */
+    uint32_t body_index;     /* owning MuJoCo body id (mjModel.geom_bodyid)  */
+    uint32_t geom_index;     /* the source geom id (mjModel geom order)      */
+    double local_pos[3];     /* geom frame position rel. to its body         */
+    double local_quat[4];    /* geom frame orientation (w,x,y,z) rel. to body*/
+    const float* vertices;   /* 3 * vertex_count floats, mesh-local xyz      */
+    uint32_t vertex_count;   /* vertices (each 3 floats)                     */
+    const int32_t* indices;  /* 3 * triangle_count ints, local vertex ids    */
+    uint32_t triangle_count; /* triangles (each 3 ints)                     */
 } BioMeshGeom;
 
 /* Out-parameter for bio_get_mesh_geometry. Set struct_size to sizeof before the
  * call. `geoms` borrows internal storage valid until bio_destroy. */
 typedef struct BioMeshGeometry {
-    uint32_t           struct_size; /* set by caller to sizeof(BioMeshGeometry)  */
-    uint32_t           geom_count;  /* number of render mesh geoms               */
-    const BioMeshGeom* geoms;       /* geom_count entries; borrows handle storage*/
+    uint32_t struct_size;     /* set by caller to sizeof(BioMeshGeometry)  */
+    uint32_t geom_count;      /* number of render mesh geoms               */
+    const BioMeshGeom* geoms; /* geom_count entries; borrows handle storage*/
 } BioMeshGeometry;
 
 /* Fill *out with the render mesh geometry (see BioMeshGeometry). Resolved once and
@@ -674,23 +687,23 @@ typedef enum BioObservationTarget {
  * whose fit SATURATED a limit (BioFitDiagnostics.clamped_joint_count > 0), i.e.
  * the observations implied a posture the model cannot reach. */
 typedef enum BioFitJointLimitPolicy {
-    BIO_FIT_LIMIT_CLAMP  = 0, /* default: apply the limit-respecting candidate as-is */
-    BIO_FIT_LIMIT_REJECT = 1  /* refuse to stage a candidate that hit any joint limit */
+    BIO_FIT_LIMIT_CLAMP = 0, /* default: apply the limit-respecting candidate as-is */
+    BIO_FIT_LIMIT_REJECT = 1 /* refuse to stage a candidate that hit any joint limit */
 } BioFitJointLimitPolicy;
 
 /* One external observation of a single model site/body. Fixed layout (no
  * struct_size): it is an array element, frozen for this ABI major like
  * BioMeshGeom. */
 typedef struct BioObservation {
-    uint32_t target_type;  /* BioObservationTarget                                  */
-    uint32_t target_id;    /* manifest site or body index (see target_type)         */
+    uint32_t target_type; /* BioObservationTarget                                  */
+    uint32_t target_id;   /* manifest site or body index (see target_type)         */
     /* Observed coordinates. IMAGE_2D: (u, v, unused) in pixels. WORLD_3D: (x, y, z)
      * in metres, world frame. Must be finite (per the active components). */
-    float    point[3];
+    float point[3];
     /* Detection confidence, normally [0,1]. A point with confidence <= 0 is COUNTED
      * (rejected_count) but contributes nothing to the solve. Larger confidence
      * weights a point more heavily in the least-squares objective. */
-    float    confidence;
+    float confidence;
 } BioObservation;
 
 /* Pinhole camera metadata for an IMAGE_2D batch (ignored for WORLD_3D). Defines
@@ -706,25 +719,25 @@ typedef struct BioObservation {
  * internally). image_width/height are the pixel dimensions the (u,v) live in and
  * are informational (points outside them are still used). */
 typedef struct BioCameraMetadata {
-    uint32_t struct_size;          /* set by caller to sizeof(BioCameraMetadata) */
-    uint32_t image_width;          /* pixels (informational)                     */
-    uint32_t image_height;         /* pixels (informational)                     */
+    uint32_t struct_size;  /* set by caller to sizeof(BioCameraMetadata) */
+    uint32_t image_width;  /* pixels (informational)                     */
+    uint32_t image_height; /* pixels (informational)                     */
     uint32_t _pad;
-    double   fx, fy, cx, cy;       /* pinhole intrinsics, pixels                 */
-    double   cam_from_world_quat[4]; /* world->camera rotation, (w,x,y,z)        */
-    double   cam_from_world_pos[3];  /* world->camera translation, metres        */
+    double fx, fy, cx, cy;         /* pinhole intrinsics, pixels                 */
+    double cam_from_world_quat[4]; /* world->camera rotation, (w,x,y,z)        */
+    double cam_from_world_pos[3];  /* world->camera translation, metres        */
 } BioCameraMetadata;
 
 /* A batch of observations submitted to bio_fit_observations. Set struct_size to
  * sizeof. All arrays are BORROWED for the call only (see the section header). */
 typedef struct BioObservationBatch {
-    uint32_t struct_size;          /* set by caller to sizeof(BioObservationBatch) */
-    uint32_t space;                /* BioObservationSpace; one space per batch     */
+    uint32_t struct_size; /* set by caller to sizeof(BioObservationBatch) */
+    uint32_t space;       /* BioObservationSpace; one space per batch     */
     /* Upstream capture time in nanoseconds (the tracker's clock). Recorded in the
      * candidate diagnostics as the age basis for downstream staleness policy; the
      * runtime does not itself reject on capture_time. */
-    int64_t  capture_time_ns;
-    uint32_t observation_count;    /* number of BioObservation entries             */
+    int64_t capture_time_ns;
+    uint32_t observation_count; /* number of BioObservation entries             */
     uint32_t _pad;
     const BioObservation* observations; /* observation_count entries (borrowed)    */
     /* Required and non-NULL for IMAGE_2D; ignored (may be NULL) for WORLD_3D. */
@@ -735,11 +748,11 @@ typedef struct BioObservationBatch {
  * to bio_fit_observations for all-defaults. Every field 0 selects its default, so
  * a zeroed struct is the default configuration. */
 typedef struct BioFitOptions {
-    uint32_t struct_size;      /* set by caller to sizeof(BioFitOptions)          */
-    uint32_t max_iterations;   /* bounded GN steps; 0 => default 16               */
-    double   damping;          /* Marquardt damping factor (relative); 0 => 1e-3  */
-    double   convergence_eps;  /* stop when max|dq| < eps (rad/m); 0 => 1e-6      */
-    uint32_t reserved[2];      /* must be zeroed                                   */
+    uint32_t struct_size;    /* set by caller to sizeof(BioFitOptions)          */
+    uint32_t max_iterations; /* bounded GN steps; 0 => default 16               */
+    double damping;          /* Marquardt damping factor (relative); 0 => 1e-3  */
+    double convergence_eps;  /* stop when max|dq| < eps (rad/m); 0 => 1e-6      */
+    uint32_t reserved[2];    /* must be zeroed                                   */
 } BioFitOptions;
 
 /* Diagnostics filled by bio_fit_observations (and readable from the candidate).
@@ -748,20 +761,20 @@ typedef struct BioFitOptions {
  * all matched points and coordinates, so before/after are directly comparable and
  * (before - after) is the fit's improvement. */
 typedef struct BioFitDiagnostics {
-    uint32_t struct_size;          /* set by caller to sizeof(BioFitDiagnostics)   */
-    uint32_t space;                /* echoes the batch space                       */
-    uint32_t observation_count;    /* points supplied                              */
-    uint32_t matched_count;        /* points resolved to a valid id, confidence>0  */
-    uint32_t rejected_count;       /* points dropped (bad id / non-finite / conf<=0)*/
-    uint32_t iterations;           /* GN iterations actually performed             */
-    uint32_t clamped_joint_count;  /* limited joints held at a range endpoint      */
-    uint32_t converged;            /* 1 if max|dq| fell below eps before max_iter  */
-    double   residual_rms_before;  /* weighted RMS at the base (live) state        */
-    double   residual_rms_after;   /* weighted RMS at the candidate state          */
-    double   max_abs_dq;           /* largest per-DOF change base->candidate        */
-    int64_t  capture_time_ns;      /* batch capture time (downstream age basis)    */
-    int64_t  base_sim_time_ns;     /* sim_time_ns of the state the fit started from */
-    uint64_t model_generation;     /* generation the candidate is bound to         */
+    uint32_t struct_size;         /* set by caller to sizeof(BioFitDiagnostics)   */
+    uint32_t space;               /* echoes the batch space                       */
+    uint32_t observation_count;   /* points supplied                              */
+    uint32_t matched_count;       /* points resolved to a valid id, confidence>0  */
+    uint32_t rejected_count;      /* points dropped (bad id / non-finite / conf<=0)*/
+    uint32_t iterations;          /* GN iterations actually performed             */
+    uint32_t clamped_joint_count; /* limited joints held at a range endpoint      */
+    uint32_t converged;           /* 1 if max|dq| fell below eps before max_iter  */
+    double residual_rms_before;   /* weighted RMS at the base (live) state        */
+    double residual_rms_after;    /* weighted RMS at the candidate state          */
+    double max_abs_dq;            /* largest per-DOF change base->candidate        */
+    int64_t capture_time_ns;      /* batch capture time (downstream age basis)    */
+    int64_t base_sim_time_ns;     /* sim_time_ns of the state the fit started from */
+    uint64_t model_generation;    /* generation the candidate is bound to         */
 } BioFitDiagnostics;
 
 /* Opaque, owned fit candidate. Returned by bio_fit_observations; freed by
@@ -782,15 +795,14 @@ typedef struct BioFitCandidate BioFitCandidate;
  * out_diagnostics is still populated (matched_count etc.) on a rejected batch
  * where possible, and *out_candidate is set to NULL on any error. */
 BIOMECH_API int bio_fit_observations(BioHandle* h, const BioObservationBatch* batch,
-                                     const BioFitOptions* options,
-                                     BioFitCandidate** out_candidate,
+                                     const BioFitOptions* options, BioFitCandidate** out_candidate,
                                      BioFitDiagnostics* out_diagnostics);
 
 /* Copy the candidate's proposed generalized position into out_qpos (length nq ==
  * manifest counts.nq). Borrows nothing; the values are copied. Returns BIO_OK or
  * BIO_ERR_INVALID_ARGUMENT (NULL / nq mismatch). */
-BIOMECH_API int bio_fit_candidate_get_qpos(const BioFitCandidate* candidate,
-                                           double* out_qpos, uint32_t nq);
+BIOMECH_API int bio_fit_candidate_get_qpos(const BioFitCandidate* candidate, double* out_qpos,
+                                           uint32_t nq);
 
 /* Copy the candidate's diagnostics into *out_diagnostics (set its struct_size
  * first). Returns BIO_OK or BIO_ERR_INVALID_ARGUMENT. */
@@ -824,6 +836,118 @@ BIOMECH_API int bio_apply_fit_candidate(BioHandle* h, BioFitCandidate* candidate
  * was successfully applied has already had its qpos copied into the runtime, so it
  * may be destroyed immediately after bio_apply_fit_candidate returns BIO_OK. */
 BIOMECH_API void bio_fit_candidate_destroy(BioFitCandidate* candidate);
+
+/* --------------------------------------------------------------------------
+ * Computed-muscle-control activation trajectory (ABI minor 8).
+ *
+ * This buffered, analysis-only operation maps a short timestamped qpos history to
+ * the model-ordered activation trajectory needed to track it. It is deliberately
+ * kinematics-only: no camera, landmark, or acquisition type crosses this ABI.
+ *
+ * The solve is acausal because local-polynomial differentiation and runtime
+ * sub-movement extraction require future frames. Diagnostics report the resulting
+ * lookahead and every output timestamp is copied from the corresponding input so
+ * callers can delay-match a synchronized feature stream. It runs under the control-
+ * plane mutex on a dedicated scratch mjData and never stages or mutates live state.
+ * -------------------------------------------------------------------------- */
+
+typedef enum BioCmcSegmentationMode {
+    BIO_CMC_SEGMENT_NONE = 0,   /* treat the complete window as one movement */
+    BIO_CMC_SEGMENT_CALLER = 1, /* use input.sub_movements                  */
+    BIO_CMC_SEGMENT_RUNTIME = 2 /* extract low-speed/minimum-jerk valleys   */
+} BioCmcSegmentationMode;
+
+/* Inclusive [start_frame,end_frame] partition entry. Array entries must set
+ * struct_size; caller segmentation must cover every frame exactly once. */
+typedef struct BioSubMovement {
+    uint32_t struct_size;
+    uint32_t start_frame;
+    uint32_t end_frame;
+    uint32_t reserved;
+} BioSubMovement;
+
+/* Timestamped kinematic history. qpos_frames is row-major nframes*nq. Optional
+ * qvel/qacc are row-major nframes*nv. All pointers are borrowed for this call only.
+ * Required prefix: through timestamps_ns. Optional tail fields are read only when
+ * struct_size includes them. */
+typedef struct BioCmcTrajectoryInput {
+    uint32_t struct_size;
+    uint32_t nframes; /* 3..4096                                  */
+    uint32_t nq;
+    uint32_t nv;
+    const double* qpos_frames;
+    const int64_t* timestamps_ns; /* strictly increasing; adjacent gap <= 1 s    */
+    const double* qvel_frames;    /* or NULL: estimated in configuration tangent space */
+    const double* qacc_frames;    /* or NULL: estimated from qvel                    */
+    uint32_t sub_movement_count;
+    uint32_t reserved;
+    const BioSubMovement* sub_movements;
+} BioCmcTrajectoryInput;
+
+/* Solver tuning. Pass NULL for defaults. A zero value selects the documented
+ * default except segmentation_mode, whose fixed value NONE is meaningful; callers
+ * wanting runtime extraction set BIO_CMC_SEGMENT_RUNTIME explicitly.
+ *
+ * smoothing_window / polynomial_order trade noise suppression against acceleration
+ * fidelity. Over-smoothing erases the deceleration that implies the antagonist
+ * braking burst, so the default is intentionally short (5 frames, cubic).
+ * co_contraction_prior is an optional [0,1) baseline mixed into every activation.
+ * It is a caller-requested simultaneous-stiffness reference, NOT physiological
+ * ground truth: simultaneous zero-net-torque co-contraction is not observable from
+ * kinematics. A zero prior recovers only sequential triphasic co-contraction.
+ */
+typedef struct BioCmcOptions {
+    uint32_t struct_size;
+    uint32_t smoothing_window;        /* 0 => 5; valid 3..15                      */
+    uint32_t polynomial_order;        /* 0 => 3; valid 2..5, < window             */
+    uint32_t segmentation_mode;       /* BioCmcSegmentationMode                   */
+    double kp;                        /* position gain; 0 => 100                  */
+    double kv;                        /* velocity gain; 0 => 20                   */
+    const double* activation_weights; /* optional nu positive finite values       */
+    uint32_t activation_weights_len;  /* 0 when pointer is NULL                    */
+    const uint8_t* constrained_dofs;  /* optional nv-byte 0/1 mask                 */
+    uint32_t constrained_dofs_len;    /* 0 when pointer is NULL                    */
+    double co_contraction_prior;      /* 0 => none; otherwise [0,1)               */
+    uint32_t activation_substeps;     /* 0 => 8 exact-duration scratch substeps   */
+    uint32_t min_segment_frames;      /* runtime segmentation; 0 => 3             */
+    double speed_minima_threshold;    /* relative to peak speed; 0 => 0.12        */
+    uint32_t reserved[4];             /* must be zero                              */
+} BioCmcOptions;
+
+typedef struct BioCmcDiagnostics {
+    uint32_t struct_size;
+    uint32_t frame_count;
+    uint32_t actuator_count;
+    uint32_t sub_movement_count;
+    uint32_t infeasible_frame_count;
+    uint32_t saturated_actuator_count; /* frame-actuator saturation events       */
+    uint32_t analysis_lookahead_frames;
+    uint32_t reserved;
+    double tracking_residual_rms; /* qpos tangent error, RMS across frames  */
+    int64_t first_input_time_ns;
+    int64_t last_input_time_ns;
+    int64_t analysis_latency_ns;
+    uint64_t model_generation;
+} BioCmcDiagnostics;
+
+/* Solve the buffered trajectory. out_activation must hold at least nframes*nu
+ * doubles and is always completely written after validation, including when the
+ * return is BIO_ERR_INFEASIBLE. out_tracking_residual is optional (nframes scalar
+ * tangent-space RMS values; pass NULL/0 to omit). out_frame_time_ns is optional and
+ * receives the input-aligned timestamps. diagnostics is optional; when non-NULL it
+ * must set struct_size through model_generation.
+ *
+ * Returns BIO_OK, BIO_ERR_INFEASIBLE (best effort still written), or
+ * BIO_ERR_INVALID_ARGUMENT. Calls on one handle serialize with reset, restore,
+ * inverse solves, kinematic fit, and other CMC solves. submit/poll remain lock-free;
+ * the simulation thread waits at its normal control-plane mutex boundary. */
+BIOMECH_API int bio_solve_cmc_trajectory(BioHandle* h, const BioCmcTrajectoryInput* input,
+                                         const BioCmcOptions* options, double* out_activation,
+                                         uint32_t out_activation_len,
+                                         double* out_tracking_residual /*or NULL*/,
+                                         uint32_t out_tracking_residual_len,
+                                         int64_t* out_frame_time_ns /*or NULL*/,
+                                         BioCmcDiagnostics* diagnostics /*or NULL*/);
 
 /* Stop the simulation thread (if any), free mjData/mjModel, and destroy the
  * handle. Safe to call with NULL. */

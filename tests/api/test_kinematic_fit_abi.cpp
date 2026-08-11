@@ -8,8 +8,6 @@
 // The runtime is created PAUSED so bio_step_frame gives a deterministic, wall-clock
 // independent simulation boundary: a fit applied while paused must NOT be visible
 // until the next bio_step_frame, which is exactly what the deferral assertions check.
-#include "biomech/biomech_api.h"
-
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -18,10 +16,15 @@
 #include <string>
 #include <vector>
 
+#include "biomech/biomech_api.h"
+
 namespace {
 int g_fail = 0;
 void check(bool cond, const char* msg) {
-    if (!cond) { std::fprintf(stderr, "FAIL: %s\n", msg); ++g_fail; }
+    if (!cond) {
+        std::fprintf(stderr, "FAIL: %s\n", msg);
+        ++g_fail;
+    }
 }
 
 long manifest_count(const std::string& json, const char* key) {
@@ -69,13 +72,16 @@ BioConfig make_cfg(const char* xml) {
     cfg.struct_size = sizeof(cfg);
     cfg.abi_version_major = BIOMECH_ABI_VERSION_MAJOR;
     cfg.model_xml_path = xml;
-    cfg.start_running = 0; // paused: deterministic bio_step_frame boundary
+    cfg.start_running = 0;  // paused: deterministic bio_step_frame boundary
     return cfg;
 }
-} // namespace
+}  // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 2) { std::fprintf(stderr, "usage: %s <model.xml>\n", argv[0]); return 2; }
+    if (argc < 2) {
+        std::fprintf(stderr, "usage: %s <model.xml>\n", argv[0]);
+        return 2;
+    }
 
     const uint32_t minor = (bio_abi_version() >> 8) & 0xFF;
     check(minor >= 7, "ABI minor >= 7 (kinematic fit)");
@@ -83,7 +89,10 @@ int main(int argc, char** argv) {
     BioConfig cfg = make_cfg(argv[1]);
     int status = BIO_OK;
     BioHandle* h = bio_create(&cfg, &status);
-    if (!h) { std::fprintf(stderr, "bio_create status=%d\n", status); return 1; }
+    if (!h) {
+        std::fprintf(stderr, "bio_create status=%d\n", status);
+        return 1;
+    }
 
     size_t msz = 0;
     bio_get_manifest(h, nullptr, &msz);
@@ -93,8 +102,9 @@ int main(int argc, char** argv) {
     const long nq = manifest_count(manifest, "nq");
     const long nsite = manifest_count(manifest, "nsite");
     check(nq > 0 && nsite > 0, "manifest counts sane (nq, nsite)");
-    check(manifest.find("\"kinematic_fit\"") != std::string::npos, "manifest advertises kinematic_fit");
-    check(manifest.find("\"schema_version\": 3") != std::string::npos, "manifest schema_version 3");
+    check(manifest.find("\"kinematic_fit\"") != std::string::npos,
+          "manifest advertises kinematic_fit");
+    check(manifest.find("\"schema_version\": 4") != std::string::npos, "manifest schema_version 4");
 
     // Base state. Sites (muscle via-points etc.) are offset from joint axes, so
     // their world position has a nonzero Jacobian -- the natural registration
@@ -127,7 +137,7 @@ int main(int argc, char** argv) {
     }
     std::vector<double> target_site;
     check(poll_site_pose(h, target_site) == BIO_OK, "poll target site_pose");
-    bio_reset(h, nullptr); // back to base (advances the model generation)
+    bio_reset(h, nullptr);  // back to base (advances the model generation)
     std::vector<double> base_qpos2;
     poll_qpos(h, base_qpos2);
     check(inf_norm_diff(base_qpos2, base_qpos) < 1e-9, "reset returns to base qpos");
@@ -227,14 +237,16 @@ int main(int argc, char** argv) {
     // candidate than to the base -- proving the candidate (not gravity) drove it.
     check(inf_norm_diff(stepped_qpos, cand_qpos) < inf_norm_diff(stepped_qpos, base_qpos),
           "applied qpos is closer to the candidate than to the base");
-    check(inf_norm_diff(stepped_qpos, base_qpos) > 0.25 * cand_delta, "applied qpos moved from base");
+    check(inf_norm_diff(stepped_qpos, base_qpos) > 0.25 * cand_delta,
+          "applied qpos moved from base");
     bio_fit_candidate_destroy(cand);
 
     // --- foreign-handle rejection ----------------------------------------------
-    bio_reset(h, nullptr); // back to a clean base (also advances generation)
+    bio_reset(h, nullptr);  // back to a clean base (also advances generation)
     BioObservationBatch b2 = make_batch(obs, BIO_OBS_SPACE_WORLD_3D, nullptr);
     BioFitCandidate* cand_foreign = nullptr;
-    check(bio_fit_observations(h, &b2, nullptr, &cand_foreign, nullptr) == BIO_OK, "fit for foreign test");
+    check(bio_fit_observations(h, &b2, nullptr, &cand_foreign, nullptr) == BIO_OK,
+          "fit for foreign test");
     BioConfig cfg2 = make_cfg(argv[1]);
     BioHandle* h2 = bio_create(&cfg2, &status);
     check(h2 != nullptr, "second handle created");
@@ -246,8 +258,9 @@ int main(int argc, char** argv) {
     // --- stale-generation rejection --------------------------------------------
     BioObservationBatch b3 = make_batch(obs, BIO_OBS_SPACE_WORLD_3D, nullptr);
     BioFitCandidate* cand_stale = nullptr;
-    check(bio_fit_observations(h, &b3, nullptr, &cand_stale, nullptr) == BIO_OK, "fit for stale test");
-    bio_reset(h, nullptr); // advances the model generation
+    check(bio_fit_observations(h, &b3, nullptr, &cand_stale, nullptr) == BIO_OK,
+          "fit for stale test");
+    bio_reset(h, nullptr);  // advances the model generation
     check(bio_apply_fit_candidate(h, cand_stale, BIO_FIT_LIMIT_CLAMP) == BIO_ERR_STALE_FRAME,
           "stale (post-reset) candidate rejected");
     bio_fit_candidate_destroy(cand_stale);
@@ -258,15 +271,20 @@ int main(int argc, char** argv) {
     BioCameraMetadata cam;
     std::memset(&cam, 0, sizeof(cam));
     cam.struct_size = sizeof(cam);
-    cam.image_width = 640; cam.image_height = 480;
-    cam.fx = 600; cam.fy = 600; cam.cx = 320; cam.cy = 240;
-    cam.cam_from_world_quat[0] = 1.0; // identity rotation (w,x,y,z)
+    cam.image_width = 640;
+    cam.image_height = 480;
+    cam.fx = 600;
+    cam.fy = 600;
+    cam.cx = 320;
+    cam.cy = 240;
+    cam.cam_from_world_quat[0] = 1.0;  // identity rotation (w,x,y,z)
     cam.cam_from_world_pos[0] = 0.0;
     cam.cam_from_world_pos[1] = 0.0;
-    cam.cam_from_world_pos[2] = 10.0; // push every site well in front of the camera
+    cam.cam_from_world_pos[2] = 10.0;  // push every site well in front of the camera
     std::vector<BioObservation> img_obs;
     for (uint32_t s = 0; s < nsite_u && img_obs.size() < max_obs; ++s) {
-        const double x = target_site[7 * s + 0], y = target_site[7 * s + 1], z = target_site[7 * s + 2];
+        const double x = target_site[7 * s + 0], y = target_site[7 * s + 1],
+                     z = target_site[7 * s + 2];
         const double zc = z + cam.cam_from_world_pos[2];
         if (zc <= 1e-6) continue;
         const double u = cam.fx * x / zc + cam.cx;
@@ -297,7 +315,7 @@ int main(int argc, char** argv) {
     {
         // Unknown site id.
         std::vector<BioObservation> bad = obs;
-        bad[0].target_id = nsite_u; // out of range
+        bad[0].target_id = nsite_u;  // out of range
         BioObservationBatch bb = make_batch(bad, BIO_OBS_SPACE_WORLD_3D, nullptr);
         BioFitCandidate* c = nullptr;
         check(bio_fit_observations(h, &bb, nullptr, &c, nullptr) == BIO_ERR_INVALID_ARGUMENT &&
@@ -346,7 +364,7 @@ int main(int argc, char** argv) {
     {
         // Structurally short batch struct_size.
         BioObservationBatch bb = make_batch(obs, BIO_OBS_SPACE_WORLD_3D, nullptr);
-        bb.struct_size = 4; // too small
+        bb.struct_size = 4;  // too small
         BioFitCandidate* c = nullptr;
         check(bio_fit_observations(h, &bb, nullptr, &c, nullptr) == BIO_ERR_INVALID_ARGUMENT,
               "short batch struct_size rejected");
@@ -362,7 +380,7 @@ int main(int argc, char** argv) {
         std::memset(&o, 0, sizeof(o));
         o.target_type = BIO_OBS_TARGET_SITE;
         o.target_id = s;
-        o.point[0] = static_cast<float>(site_far[7 * s + 0] + 50.0); // absurdly far
+        o.point[0] = static_cast<float>(site_far[7 * s + 0] + 50.0);  // absurdly far
         o.point[1] = static_cast<float>(site_far[7 * s + 1] + 50.0);
         o.point[2] = static_cast<float>(site_far[7 * s + 2] + 50.0);
         o.confidence = 1.0f;
@@ -386,7 +404,8 @@ int main(int argc, char** argv) {
         bio_fit_candidate_destroy(fcand2);
         std::printf("joint-limit path exercised (%u joints clamped)\n", fdiag.clamped_joint_count);
     } else {
-        std::printf("note: model saturated no joint limits; REJECT/CLAMP divergence not exercised\n");
+        std::printf(
+            "note: model saturated no joint limits; REJECT/CLAMP divergence not exercised\n");
     }
     bio_fit_candidate_destroy(fcand);
 
@@ -397,7 +416,10 @@ int main(int argc, char** argv) {
 
     bio_destroy(h);
 
-    if (g_fail == 0) { std::printf("OK: kinematic fit ABI (%ld sites)\n", nsite); return 0; }
+    if (g_fail == 0) {
+        std::printf("OK: kinematic fit ABI (%ld sites)\n", nsite);
+        return 0;
+    }
     std::fprintf(stderr, "%d failure(s)\n", g_fail);
     return 1;
 }

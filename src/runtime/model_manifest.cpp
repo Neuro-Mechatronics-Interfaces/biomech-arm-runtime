@@ -16,12 +16,24 @@ std::string esc(const std::string& s) {
     o.reserve(s.size() + 2);
     for (char c : s) {
         switch (c) {
-            case '"': o += "\\\""; break;
-            case '\\': o += "\\\\"; break;
-            case '\n': o += "\\n"; break;
-            case '\r': o += "\\r"; break;
-            case '\t': o += "\\t"; break;
-            default: o += c; break;
+            case '"':
+                o += "\\\"";
+                break;
+            case '\\':
+                o += "\\\\";
+                break;
+            case '\n':
+                o += "\\n";
+                break;
+            case '\r':
+                o += "\\r";
+                break;
+            case '\t':
+                o += "\\t";
+                break;
+            default:
+                o += c;
+                break;
         }
     }
     return o;
@@ -41,7 +53,7 @@ void field(std::ostringstream& j, bool& first, const char* name, long count, con
       << "\",\"reference_frame\":\"" << frame << "\",\"notes\":\"" << note << "\"}";
 }
 
-} // namespace
+}  // namespace
 
 std::string build_model_manifest_json(const mjModel* m, const ModelManifestOptions& opt) {
     const double timestep = m->opt.timestep;
@@ -66,7 +78,7 @@ std::string build_model_manifest_json(const mjModel* m, const ModelManifestOptio
 
     std::ostringstream j;
     j << "{\n";
-    j << "  \"schema_version\": 3,\n";
+    j << "  \"schema_version\": 4,\n";
     j << "  \"model_id\": \"" << esc(opt.model_id) << "\",\n";
     j << "  \"model_display_name\": \"" << esc(display) << "\",\n";
     j << "  \"model_hash\": \"" << esc(opt.model_hash) << "\",\n";
@@ -146,8 +158,8 @@ std::string build_model_manifest_json(const mjModel* m, const ModelManifestOptio
             if (!first) j << ",";
             first = false;
             j << "\n    {\"index\":" << i << ",\"name\":\""
-              << esc(name_or(m, mjOBJ_TENDON, i, "tendon_")) << "\",\"limited\":"
-              << (m->tendon_limited[i] ? "true" : "false") << ",\"range\":["
+              << esc(name_or(m, mjOBJ_TENDON, i, "tendon_"))
+              << "\",\"limited\":" << (m->tendon_limited[i] ? "true" : "false") << ",\"range\":["
               << m->tendon_range[2 * i + 0] << "," << m->tendon_range[2 * i + 1] << "]}";
         }
     }
@@ -219,10 +231,10 @@ std::string build_model_manifest_json(const mjModel* m, const ModelManifestOptio
     j << "\n    ],\n    \"dynamic_bodies\": [";
     {
         bool first = true;
-        for (int b = 1; b < m->nbody; ++b) { // skip world body 0
+        for (int b = 1; b < m->nbody; ++b) {  // skip world body 0
             const int adr = m->body_jntadr[b];
-            const bool freejoint = (m->body_jntnum[b] >= 1 && adr >= 0 &&
-                                    m->jnt_type[adr] == mjJNT_FREE);
+            const bool freejoint =
+                (m->body_jntnum[b] >= 1 && adr >= 0 && m->jnt_type[adr] == mjJNT_FREE);
             if (!freejoint) continue;
             if (!first) j << ",";
             first = false;
@@ -241,10 +253,12 @@ std::string build_model_manifest_json(const mjModel* m, const ModelManifestOptio
     // zero at rest; l0 = optimal fibre length. Default coefficients reproduce the
     // Prochazka & Gorassini hamstring fit and are NOT calibrated for arm muscles.
     {
-        const biomech::afferent::SpindleParams def; // default (hamstring) coefficients
+        const biomech::afferent::SpindleParams def;  // default (hamstring) coefficients
         j << "  \"afferent\": {\n    \"fusimotor_mode\": ";
-        if (opt.fusimotor_mode < 0) j << "null";
-        else j << opt.fusimotor_mode;
+        if (opt.fusimotor_mode < 0)
+            j << "null";
+        else
+            j << opt.fusimotor_mode;
         j << ",\n    \"units\": \"length_mm_velocity_mm_per_s\","
           << "\n    \"calibration_note\": \"default coefficients are the Prochazka & "
              "Gorassini hamstring fit; recalibrate per muscle for an arm model\","
@@ -294,6 +308,20 @@ std::string build_model_manifest_json(const mjModel* m, const ModelManifestOptio
          "\"apply_multiplicity\": \"latest_wins\"\n"
       << "  },\n";
 
+    // Buffered computed-muscle-control capability (ABI minor 8, schema 4).
+    j << "  \"cmc_activation_trajectory\": {\n"
+      << "    \"entry_point\": \"bio_solve_cmc_trajectory\",\n"
+      << "    \"input\": \"timestamped_qpos_history\",\n"
+      << "    \"output\": \"model_ordered_activation_trajectory\",\n"
+      << "    \"segmentation_modes\": [\"NONE\", \"CALLER\", \"RUNTIME\"],\n"
+      << "    \"differentiator\": \"local_polynomial_nonuniform_time\",\n"
+      << "    \"buffering\": \"acausal_windowed\",\n"
+      << "    \"timestamps\": \"input_aligned_nanoseconds\",\n"
+      << "    \"co_contraction_observability\": \"sequential_triphasic_only\",\n"
+      << "    \"simultaneous_stiffness_prior\": \"optional_not_ground_truth\",\n"
+      << "    \"live_state_mutation\": false\n"
+      << "  },\n";
+
     // State-field dictionary (see docs/state_fields.md).
     j << "  \"state_fields\": [";
     {
@@ -337,4 +365,4 @@ std::string build_model_manifest_json(const mjModel* m, const ModelManifestOptio
     return j.str();
 }
 
-} // namespace biomech::runtime
+}  // namespace biomech::runtime

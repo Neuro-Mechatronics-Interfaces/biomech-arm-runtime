@@ -26,7 +26,7 @@ class BiomechException(
         const val NUMERICAL = -9
         const val NOT_RUNNING = -10
         const val INTERNAL = -11
-        const val INFEASIBLE = -12 // inverse solve: target unreachable (ABI minor 4)
+        const val INFEASIBLE = -12 // inverse/CMC solve: unreachable (best effort written)
 
         // Wrapper-level (Kotlin) failures that never originate in the C ABI.
         const val CLOSED = -100

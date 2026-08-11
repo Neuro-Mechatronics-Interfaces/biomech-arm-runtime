@@ -129,6 +129,8 @@ add_library(biomech_android SHARED
     # External kinematic fit kernel (ABI minor 7): the simulator's fit solve calls
     # into it, so it must be in the .so.
     ${SRC}/inverse/kinematic_fit.cpp
+    # Computed-muscle-control trajectory kernel (ABI minor 8).
+    ${SRC}/inverse/cmc_trajectory.cpp
     ${SRC}/state/state_extractor.cpp
     # Afferent (group-Ia spindle) model + its post-step mjData extractor (ABI
     # minor 3): the runtime now calls into these, so they must be in the .so.

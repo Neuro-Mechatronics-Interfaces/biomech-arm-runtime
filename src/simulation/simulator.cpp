@@ -6,10 +6,10 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-
 #include <vector>
 
 #include "afferent/afferent_extractor.hpp"
+#include "inverse/cmc_trajectory.hpp"
 #include "inverse/kinematic_fit.hpp"
 #include "inverse/static_optimization.hpp"
 #include "state/state_extractor.hpp"
@@ -23,13 +23,13 @@ int total_warnings(const mjData* d) {
     return total;
 }
 
-bool all_finite(const double* v, int n) {
-    for (int i = 0; i < n; ++i)
+bool all_finite(const double* v, size_t n) {
+    for (size_t i = 0; i < n; ++i)
         if (!std::isfinite(v[i])) return false;
     return true;
 }
 
-} // namespace
+}  // namespace
 
 Simulator::Simulator(Model& model, transport::SpscActivationRing& ring,
                      transport::SpscActivationRing& fusimotor_ring, const SimConfig& cfg,
@@ -59,8 +59,9 @@ Simulator::Simulator(Model& model, transport::SpscActivationRing& ring,
 
 Simulator::~Simulator() {
     if (d_) mj_deleteData(d_);
-    if (inv_d_) mj_deleteData(inv_d_); // scratch for inverse activation (ABI minor 4)
-    if (fit_d_) mj_deleteData(fit_d_); // scratch for external kinematic fit (ABI minor 7)
+    if (inv_d_) mj_deleteData(inv_d_);  // scratch for inverse activation (ABI minor 4)
+    if (fit_d_) mj_deleteData(fit_d_);  // scratch for external kinematic fit (ABI minor 7)
+    if (cmc_d_) mj_deleteData(cmc_d_);  // scratch for CMC trajectory solve (ABI minor 8)
 }
 
 void Simulator::reset(int keyframe_index, bool clear_counters) {
@@ -69,11 +70,11 @@ void Simulator::reset(int keyframe_index, bool clear_counters) {
     } else {
         mj_resetData(model_.handle(), d_);
     }
-    mj_forward(model_.handle(), d_); // consistent derived quantities for first snapshot
+    mj_forward(model_.handle(), d_);  // consistent derived quantities for first snapshot
 
     std::fill(excitation_.begin(), excitation_.end(), 0.0);
     std::fill(last_validity_.begin(), last_validity_.end(), uint8_t{1});
-    std::fill(fusimotor_.begin(), fusimotor_.end(), 1.0); // back to full static drive
+    std::fill(fusimotor_.begin(), fusimotor_.end(), 1.0);  // back to full static drive
     have_applied_ = false;
     applied_sequence_ = 0;
     input_source_time_ns_ = 0;
@@ -81,9 +82,9 @@ void Simulator::reset(int keyframe_index, bool clear_counters) {
     last_fresh_wall_ns_ = 0;
     newest_source_time_ns_ = 0;
     diverged_ = false;
-    fit_pending_ = false; // drop any staged kinematic-fit candidate (ABI minor 7)
+    fit_pending_ = false;  // drop any staged kinematic-fit candidate (ABI minor 7)
     last_warning_total_ = total_warnings(d_);
-    stepper_.reset(); // restart the substep accumulator with sim time (d_->time == 0)
+    stepper_.reset();  // restart the substep accumulator with sim time (d_->time == 0)
     if (clear_counters) counters_ = state::Counters{};
 }
 
@@ -95,8 +96,9 @@ void Simulator::apply_activation(int64_t now_ns) {
     if (ring_.pop_latest(scratch_, &counters_.dropped_input)) {
         const bool bad_count = (scratch_.channel_count != nu);
         const bool out_of_order = have_applied_ && (scratch_.sequence <= applied_sequence_);
-        const bool stale = have_applied_ &&
-                           (static_cast<double>(newest_source_time_ns_ - scratch_.source_time_ns) > stale_ns);
+        const bool stale =
+            have_applied_ &&
+            (static_cast<double>(newest_source_time_ns_ - scratch_.source_time_ns) > stale_ns);
 
         bool rejected = bad_count || out_of_order || stale;
 
@@ -114,7 +116,7 @@ void Simulator::apply_activation(int64_t now_ns) {
         } else {
             for (uint32_t i = 0; i < nu; ++i) {
                 const bool valid = !scratch_.has_validity || scratch_.validity[i] != 0;
-                if (!valid) continue; // hold this channel
+                if (!valid) continue;  // hold this channel
                 double v = scratch_.excitation[i];
                 if (cfg_.clamp_policy == BIO_CLAMP_TO_RANGE) {
                     const auto& ch = model_.channels()[i];
@@ -134,7 +136,7 @@ void Simulator::apply_activation(int64_t now_ns) {
         }
     }
 
-    if (applied_fresh) return; // fresh input this frame
+    if (applied_fresh) return;  // fresh input this frame
 
     // Missing-input policy. The decay step is one activation interval of wall
     // time (the cadence at which fresh input is expected), independent of how the
@@ -147,7 +149,7 @@ void Simulator::apply_activation(int64_t now_ns) {
 
     switch (cfg_.missing_policy) {
         case BIO_MISSING_HOLD:
-            break; // keep excitation_ unchanged
+            break;  // keep excitation_ unchanged
         case BIO_MISSING_ZERO:
             std::fill(excitation_.begin(), excitation_.end(), 0.0);
             break;
@@ -235,11 +237,11 @@ void Simulator::extract_afferents(state::StateSnapshot& out) {
             return;
         case BIO_FUSIMOTOR_STATIC_BIAS:
             amode = afferent::FusimotorMode::kStaticBias;
-            gamma = &kEmpty; // gamma = 1.0
+            gamma = &kEmpty;  // gamma = 1.0
             break;
         case BIO_FUSIMOTOR_FROM_ALPHA:
             amode = afferent::FusimotorMode::kLinkedEmg;
-            gamma = &kEmpty; // gamma = 1.0; EMG carries the dynamic term
+            gamma = &kEmpty;  // gamma = 1.0; EMG carries the dynamic term
             emg_scratch_.resize(muscles.size());
             for (size_t k = 0; k < muscles.size(); ++k)
                 emg_scratch_[k] = excitation_[muscles[k].actuator_id];
@@ -266,7 +268,10 @@ int Simulator::set_mocap_pose(uint32_t mocap_index, const double pos[3],
     staged_mocap_pos_[3 * i + 1] = pos[1];
     staged_mocap_pos_[3 * i + 2] = pos[2];
     double q[4] = {quat_wxyz[0], quat_wxyz[1], quat_wxyz[2], quat_wxyz[3]};
-    if (mju_normalize4(q) < mjMINVAL) { q[0] = 1.0; q[1] = q[2] = q[3] = 0.0; }
+    if (mju_normalize4(q) < mjMINVAL) {
+        q[0] = 1.0;
+        q[1] = q[2] = q[3] = 0.0;
+    }
     staged_mocap_quat_[4 * i + 0] = q[0];
     staged_mocap_quat_[4 * i + 1] = q[1];
     staged_mocap_quat_[4 * i + 2] = q[2];
@@ -275,8 +280,7 @@ int Simulator::set_mocap_pose(uint32_t mocap_index, const double pos[3],
     return BIO_OK;
 }
 
-int Simulator::set_body_wrench(uint32_t body_index, const double force[3],
-                               const double torque[3]) {
+int Simulator::set_body_wrench(uint32_t body_index, const double force[3], const double torque[3]) {
     const mjModel* m = model_.handle();
     // Body 0 is the world body; applying a wrench to it is meaningless.
     if (!force || !torque || body_index == 0 || body_index >= static_cast<uint32_t>(m->nbody))
@@ -321,14 +325,13 @@ int Simulator::solve_inverse_on_scratch(double* out_activation, uint32_t nu) {
     // yields the correct antigravity activation. It also populates the transmission
     // moments and actuator length/velocity used below.
     mj_inverse(m, s);
-    return solve_static_opt_on_scratch(s->qfrc_inverse, out_activation, nu);
+    return solve_static_opt_on_scratch(s, s->qfrc_inverse, out_activation, nu);
 }
 
-int Simulator::solve_static_opt_on_scratch(const double* rhs, double* out_activation,
+int Simulator::solve_static_opt_on_scratch(mjData* s, const double* rhs, double* out_activation,
                                            uint32_t nu, const double* weights,
                                            const uint8_t* constrained_dofs) {
     mjModel* m = model_.handle();
-    mjData* s = inv_d_;
     const int nv = m->nv;
     const int NU = m->nu;
 
@@ -353,17 +356,29 @@ int Simulator::solve_static_opt_on_scratch(const double* rhs, double* out_activa
 
         double gain = 0.0;
         switch (m->actuator_gaintype[i]) {
-            case mjGAIN_MUSCLE: gain = mju_muscleGain(len, vel, lr, acc0, gp); break;
-            case mjGAIN_AFFINE: gain = gp[0] + gp[1] * len + gp[2] * vel; break;
+            case mjGAIN_MUSCLE:
+                gain = mju_muscleGain(len, vel, lr, acc0, gp);
+                break;
+            case mjGAIN_AFFINE:
+                gain = gp[0] + gp[1] * len + gp[2] * vel;
+                break;
             case mjGAIN_FIXED:
-            default: gain = gp[0]; break; // FIXED / USER fallback: constant gain
+            default:
+                gain = gp[0];
+                break;  // FIXED / USER fallback: constant gain
         }
         double bias = 0.0;
         switch (m->actuator_biastype[i]) {
-            case mjBIAS_MUSCLE: bias = mju_muscleBias(len, lr, acc0, bp); break;
-            case mjBIAS_AFFINE: bias = bp[0] + bp[1] * len + bp[2] * vel; break;
+            case mjBIAS_MUSCLE:
+                bias = mju_muscleBias(len, lr, acc0, bp);
+                break;
+            case mjBIAS_AFFINE:
+                bias = bp[0] + bp[1] * len + bp[2] * vel;
+                break;
             case mjBIAS_NONE:
-            default: bias = 0.0; break;
+            default:
+                bias = 0.0;
+                break;
         }
 
         // Sparse transmission moment row for actuator i.
@@ -398,9 +413,9 @@ int Simulator::solve_static_opt_on_scratch(const double* rhs, double* out_activa
 
     inverse::StaticOptOptions opt;
     opt.feasibility_tol = std::max(1e-6, 1e-3 * bn);
-    const inverse::StaticOptResult r =
-        inverse::solve_static_optimization(A.data(), nv, NU, b.data(), weights, out_activation, opt);
-    (void)nu; // nu == NU, validated by the caller
+    const inverse::StaticOptResult r = inverse::solve_static_optimization(
+        A.data(), nv, NU, b.data(), weights, out_activation, opt);
+    (void)nu;  // nu == NU, validated by the caller
     return r.feasible ? BIO_OK : BIO_ERR_INFEASIBLE;
 }
 
@@ -415,10 +430,10 @@ int Simulator::inverse_activation(const double* qpos, uint32_t nq, const double*
     mjData* s = inverse_scratch();
     if (!s) return BIO_ERR_INTERNAL;
 
-    mj_resetData(m, s); // clean baseline: act/warmstart/applied all zero
+    mj_resetData(m, s);  // clean baseline: act/warmstart/applied all zero
     std::memcpy(s->qpos, qpos, sizeof(double) * nq);
-    if (qvel) std::memcpy(s->qvel, qvel, sizeof(double) * nv); // else 0 (quasi-static)
-    if (qacc) std::memcpy(s->qacc, qacc, sizeof(double) * nv); // else 0 (hold)
+    if (qvel) std::memcpy(s->qvel, qvel, sizeof(double) * nv);  // else 0 (quasi-static)
+    if (qacc) std::memcpy(s->qacc, qacc, sizeof(double) * nv);  // else 0 (hold)
     return solve_inverse_on_scratch(out_activation, nu);
 }
 
@@ -435,8 +450,10 @@ int Simulator::inverse_activation_for_joints(const uint32_t* joint_index, const 
     mj_resetData(m, s);
     // Rest pose: keyframe 0 if the model ships one, else qpos0. qvel/qacc stay 0
     // (a static hold), so the solve returns the activation that holds this posture.
-    if (m->nkey > 0) std::memcpy(s->qpos, m->key_qpos, sizeof(double) * m->nq);
-    else std::memcpy(s->qpos, m->qpos0, sizeof(double) * m->nq);
+    if (m->nkey > 0)
+        std::memcpy(s->qpos, m->key_qpos, sizeof(double) * m->nq);
+    else
+        std::memcpy(s->qpos, m->qpos0, sizeof(double) * m->nq);
 
     for (uint32_t k = 0; k < count; ++k) {
         const uint32_t jid = joint_index[k];
@@ -471,7 +488,7 @@ int Simulator::solve_activation_for_generalized_force(const double* qpos, uint32
     mjData* s = inverse_scratch();
     if (!s) return BIO_ERR_INTERNAL;
 
-    mj_resetData(m, s); // clean baseline: act/warmstart/applied all zero
+    mj_resetData(m, s);  // clean baseline: act/warmstart/applied all zero
     std::memcpy(s->qpos, qpos, sizeof(double) * nq);
     // Isometric: qvel = qacc = 0 (mj_resetData zeroed them). mj_inverse evaluates
     // the transmission (moment arms, actuator length/velocity) at this posture; its
@@ -480,7 +497,7 @@ int Simulator::solve_activation_for_generalized_force(const double* qpos, uint32
     // zero-at-rest voluntary torque yields a zero-at-rest activation. Optional
     // per-actuator cost weights steer the redundancy (e.g. off unobservable muscles).
     mj_inverse(m, s);
-    return solve_static_opt_on_scratch(qfrc, out_activation, nu, activation_weights,
+    return solve_static_opt_on_scratch(s, qfrc, out_activation, nu, activation_weights,
                                        constrained_dofs);
 }
 
@@ -501,6 +518,200 @@ int Simulator::bias_force(const double* qpos, uint32_t nq, double* out_qfrc, uin
     return BIO_OK;
 }
 
+// --- Computed-muscle-control trajectory (ABI minor 8) -----------------------
+// Dedicated cmc_d_ discipline: the buffered analysis never reads or writes the
+// live integration state, inv_d_, fit_d_, or either lock-free transport.
+
+mjData* Simulator::cmc_scratch() {
+    if (!cmc_d_) cmc_d_ = mj_makeData(model_.handle());
+    return cmc_d_;
+}
+
+int Simulator::solve_cmc_trajectory(const BioCmcTrajectoryInput& input,
+                                    const BioCmcOptions& options, double* out_activation,
+                                    CmcResult& out) {
+    mjModel* m = model_.handle();
+    const uint32_t nq = static_cast<uint32_t>(m->nq);
+    const uint32_t nv = static_cast<uint32_t>(m->nv);
+    const uint32_t nu = static_cast<uint32_t>(m->nu);
+    const uint32_t nf = input.nframes;
+    if (!input.qpos_frames || !input.timestamps_ns || !out_activation || nf < 3 || nf > 4096 ||
+        input.nq != nq || input.nv != nv)
+        return BIO_ERR_INVALID_ARGUMENT;
+    if (!all_finite(input.qpos_frames, static_cast<size_t>(nf) * nq) ||
+        (input.qvel_frames && !all_finite(input.qvel_frames, static_cast<size_t>(nf) * nv)) ||
+        (input.qacc_frames && !all_finite(input.qacc_frames, static_cast<size_t>(nf) * nv)))
+        return BIO_ERR_INVALID_ARGUMENT;
+    for (uint32_t frame = 1; frame < nf; ++frame) {
+        if (input.timestamps_ns[frame] <= input.timestamps_ns[frame - 1])
+            return BIO_ERR_INVALID_ARGUMENT;
+        const uint64_t interval_ns = static_cast<uint64_t>(input.timestamps_ns[frame]) -
+                                     static_cast<uint64_t>(input.timestamps_ns[frame - 1]);
+        if (interval_ns > 1'000'000'000ull) return BIO_ERR_INVALID_ARGUMENT;
+    }
+
+    const uint32_t window = options.smoothing_window;
+    const uint32_t order = options.polynomial_order;
+    if (window < 3 || window > 15 || order < 2 || order > 5 || order >= window ||
+        !std::isfinite(options.kp) || !std::isfinite(options.kv) || options.kp < 0.0 ||
+        options.kv < 0.0 || !std::isfinite(options.co_contraction_prior) ||
+        options.co_contraction_prior < 0.0 || options.co_contraction_prior >= 1.0 ||
+        options.activation_substeps == 0 || options.activation_substeps > 128 ||
+        !std::isfinite(options.speed_minima_threshold) || options.speed_minima_threshold < 0.0 ||
+        options.speed_minima_threshold > 1.0)
+        return BIO_ERR_INVALID_ARGUMENT;
+    if (options.activation_weights) {
+        for (uint32_t i = 0; i < nu; ++i)
+            if (!(options.activation_weights[i] > 0.0) ||
+                !std::isfinite(options.activation_weights[i]))
+                return BIO_ERR_INVALID_ARGUMENT;
+    }
+
+    // Express each qpos relative to frame zero in MuJoCo's nv-dimensional tangent
+    // space. This makes the local-polynomial derivative valid for quaternion/free
+    // joints where nq != nv and component-wise qpos differentiation is invalid.
+    std::vector<double> tangent(static_cast<size_t>(nf) * nv, 0.0);
+    for (uint32_t frame = 1; frame < nf; ++frame) {
+        mj_differentiatePos(m, tangent.data() + static_cast<size_t>(frame) * nv, 1.0,
+                            input.qpos_frames, input.qpos_frames + static_cast<size_t>(frame) * nq);
+    }
+
+    std::vector<double> qvel(static_cast<size_t>(nf) * nv, 0.0);
+    std::vector<double> qacc(static_cast<size_t>(nf) * nv, 0.0);
+    std::vector<double> derivative_scratch(static_cast<size_t>(nf) * nv, 0.0);
+    if (input.qvel_frames) {
+        std::memcpy(qvel.data(), input.qvel_frames, sizeof(double) * qvel.size());
+        if (input.qacc_frames) {
+            std::memcpy(qacc.data(), input.qacc_frames, sizeof(double) * qacc.size());
+        } else if (!inverse::local_polynomial_derivatives(qvel.data(), input.timestamps_ns, nf, nv,
+                                                          window, order, qacc.data(),
+                                                          derivative_scratch.data())) {
+            return BIO_ERR_INVALID_ARGUMENT;
+        }
+    } else {
+        if (!inverse::local_polynomial_derivatives(tangent.data(), input.timestamps_ns, nf, nv,
+                                                   window, order, qvel.data(), qacc.data()))
+            return BIO_ERR_INVALID_ARGUMENT;
+        if (input.qacc_frames)
+            std::memcpy(qacc.data(), input.qacc_frames, sizeof(double) * qacc.size());
+    }
+
+    std::vector<inverse::CmcSegment> segments;
+    if (options.segmentation_mode == BIO_CMC_SEGMENT_NONE) {
+        segments.push_back({0, nf - 1});
+    } else if (options.segmentation_mode == BIO_CMC_SEGMENT_CALLER) {
+        if (!input.sub_movements || input.sub_movement_count == 0) return BIO_ERR_INVALID_ARGUMENT;
+        uint32_t expected_start = 0;
+        for (uint32_t i = 0; i < input.sub_movement_count; ++i) {
+            const BioSubMovement& supplied = input.sub_movements[i];
+            if (supplied.struct_size < sizeof(BioSubMovement) || supplied.reserved != 0 ||
+                supplied.start_frame != expected_start ||
+                supplied.end_frame < supplied.start_frame || supplied.end_frame >= nf)
+                return BIO_ERR_INVALID_ARGUMENT;
+            segments.push_back({supplied.start_frame, supplied.end_frame});
+            expected_start = supplied.end_frame + 1;
+        }
+        if (expected_start != nf) return BIO_ERR_INVALID_ARGUMENT;
+    } else if (options.segmentation_mode == BIO_CMC_SEGMENT_RUNTIME) {
+        segments = inverse::segment_speed_minima(qvel.data(), nf, nv, options.min_segment_frames,
+                                                 options.speed_minima_threshold);
+        if (segments.empty()) return BIO_ERR_INVALID_ARGUMENT;
+    } else {
+        return BIO_ERR_INVALID_ARGUMENT;
+    }
+
+    std::fill(out_activation, out_activation + static_cast<size_t>(nf) * nu, 0.0);
+    out = CmcResult{};
+    out.tracking_residual.assign(nf, 0.0);
+    out.sub_movement_count = static_cast<uint32_t>(segments.size());
+    for (const inverse::CmcSegment& segment : segments) {
+        const uint32_t frames = segment.end_frame - segment.start_frame;
+        out.analysis_lookahead_frames = std::max(out.analysis_lookahead_frames, frames);
+        out.analysis_latency_ns =
+            std::max(out.analysis_latency_ns, input.timestamps_ns[segment.end_frame] -
+                                                  input.timestamps_ns[segment.start_frame]);
+    }
+
+    mjData* s = cmc_scratch();
+    if (!s) return BIO_ERR_INTERNAL;
+    std::vector<double> qpos_error(nv, 0.0);
+    std::vector<double> desired_qacc(nv, 0.0);
+    bool any_infeasible = false;
+    double residual_squared = 0.0;
+
+    for (const inverse::CmcSegment& segment : segments) {
+        mj_resetData(m, s);
+        const size_t first_q = static_cast<size_t>(segment.start_frame) * nq;
+        const size_t first_v = static_cast<size_t>(segment.start_frame) * nv;
+        std::memcpy(s->qpos, input.qpos_frames + first_q, sizeof(double) * nq);
+        std::memcpy(s->qvel, qvel.data() + first_v, sizeof(double) * nv);
+        mj_forward(m, s);
+
+        for (uint32_t frame = segment.start_frame; frame <= segment.end_frame; ++frame) {
+            const size_t qoff = static_cast<size_t>(frame) * nq;
+            const size_t voff = static_cast<size_t>(frame) * nv;
+            const size_t aoff = static_cast<size_t>(frame) * nu;
+            mj_differentiatePos(m, qpos_error.data(), 1.0, s->qpos, input.qpos_frames + qoff);
+            double frame_error_squared = 0.0;
+            for (uint32_t dof = 0; dof < nv; ++dof)
+                frame_error_squared += qpos_error[dof] * qpos_error[dof];
+            out.tracking_residual[frame] = std::sqrt(frame_error_squared / nv);
+            residual_squared += frame_error_squared;
+
+            inverse::computed_torque_acceleration(qacc.data() + voff, qvel.data() + voff, s->qvel,
+                                                  qpos_error.data(), nv, options.kp, options.kv,
+                                                  desired_qacc.data());
+            std::memcpy(s->qacc, desired_qacc.data(), sizeof(double) * nv);
+            mj_inverse(m, s);
+            const int solve_status =
+                solve_static_opt_on_scratch(s, s->qfrc_inverse, out_activation + aoff, nu,
+                                            options.activation_weights, options.constrained_dofs);
+            if (solve_status == BIO_ERR_INFEASIBLE) {
+                any_infeasible = true;
+                ++out.infeasible_frame_count;
+            } else if (solve_status != BIO_OK) {
+                return solve_status;
+            }
+
+            for (uint32_t actuator = 0; actuator < nu; ++actuator) {
+                double& activation = out_activation[aoff + actuator];
+                if (options.co_contraction_prior > 0.0) {
+                    activation = options.co_contraction_prior +
+                                 (1.0 - options.co_contraction_prior) * activation;
+                }
+                activation = std::clamp(activation, 0.0, 1.0);
+                if (activation >= 1.0 - 1e-9) ++out.saturated_actuator_count;
+                s->ctrl[actuator] = activation;
+            }
+
+            if (frame < segment.end_frame) {
+                const double interval_s = static_cast<double>(input.timestamps_ns[frame + 1] -
+                                                              input.timestamps_ns[frame]) *
+                                          1e-9;
+                const double saved_timestep = m->opt.timestep;
+                m->opt.timestep = interval_s / options.activation_substeps;
+                for (uint32_t substep = 0; substep < options.activation_substeps; ++substep)
+                    mj_step(m, s);
+                m->opt.timestep = saved_timestep;
+                if (!all_finite(s->qpos, m->nq) || !all_finite(s->qvel, m->nv)) {
+                    any_infeasible = true;
+                    if (solve_status != BIO_ERR_INFEASIBLE) ++out.infeasible_frame_count;
+                    // Preserve the always-written best-effort contract: re-anchor
+                    // the scratch replay at the next reference and continue.
+                    mj_resetData(m, s);
+                    std::memcpy(s->qpos, input.qpos_frames + qoff + nq, sizeof(double) * nq);
+                    std::memcpy(s->qvel, qvel.data() + voff + nv, sizeof(double) * nv);
+                    mj_forward(m, s);
+                }
+            }
+        }
+    }
+
+    out.tracking_residual_rms =
+        std::sqrt(residual_squared / (static_cast<double>(nf) * static_cast<double>(nv)));
+    return any_infeasible ? BIO_ERR_INFEASIBLE : BIO_OK;
+}
+
 // --- External kinematic fit (ABI minor 7) ----------------------------------
 // Registration of the model to external observations. Everything below runs on
 // fit_d_ (a scratch mjData distinct from the live d_ and the inverse inv_d_),
@@ -512,11 +723,13 @@ mjData* Simulator::fit_scratch() {
 }
 
 namespace {
-bool finite2(const float* p) { return std::isfinite(p[0]) && std::isfinite(p[1]); }
+bool finite2(const float* p) {
+    return std::isfinite(p[0]) && std::isfinite(p[1]);
+}
 bool finite3(const float* p) {
     return std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]);
 }
-} // namespace
+}  // namespace
 
 int Simulator::fit_observations(const BioObservationBatch& batch, const BioFitOptions& opts,
                                 FitResult& out) {
@@ -537,22 +750,35 @@ int Simulator::fit_observations(const BioObservationBatch& batch, const BioFitOp
         const bool finite_intr = std::isfinite(c->fx) && std::isfinite(c->fy) &&
                                  std::isfinite(c->cx) && std::isfinite(c->cy);
         bool finite_ext = true;
-        for (int i = 0; i < 4; ++i) finite_ext = finite_ext && std::isfinite(c->cam_from_world_quat[i]);
-        for (int i = 0; i < 3; ++i) finite_ext = finite_ext && std::isfinite(c->cam_from_world_pos[i]);
+        for (int i = 0; i < 4; ++i)
+            finite_ext = finite_ext && std::isfinite(c->cam_from_world_quat[i]);
+        for (int i = 0; i < 3; ++i)
+            finite_ext = finite_ext && std::isfinite(c->cam_from_world_pos[i]);
         if (!finite_intr || !finite_ext) return BIO_ERR_INVALID_ARGUMENT;
         double q[4] = {c->cam_from_world_quat[0], c->cam_from_world_quat[1],
                        c->cam_from_world_quat[2], c->cam_from_world_quat[3]};
-        if (mju_normalize4(q) < mjMINVAL) { q[0] = 1.0; q[1] = q[2] = q[3] = 0.0; }
+        if (mju_normalize4(q) < mjMINVAL) {
+            q[0] = 1.0;
+            q[1] = q[2] = q[3] = 0.0;
+        }
         mju_quat2Mat(cam.R_cw, q);
         cam.t_cw[0] = c->cam_from_world_pos[0];
         cam.t_cw[1] = c->cam_from_world_pos[1];
         cam.t_cw[2] = c->cam_from_world_pos[2];
-        cam.fx = c->fx; cam.fy = c->fy; cam.cx = c->cx; cam.cy = c->cy;
+        cam.fx = c->fx;
+        cam.fy = c->fy;
+        cam.cx = c->cx;
+        cam.cy = c->cy;
     }
 
     // ---- resolve observations: hard-reject unknown ids / non-finite points -----
     // A confidence <= 0 point is valid but counted as rejected and ignored.
-    struct Active { uint32_t target_type; uint32_t target_id; double obs[3]; double conf; };
+    struct Active {
+        uint32_t target_type;
+        uint32_t target_id;
+        double obs[3];
+        double conf;
+    };
     std::vector<Active> active;
     active.reserve(batch.observation_count);
     uint32_t rejected = 0;
@@ -563,11 +789,14 @@ int Simulator::fit_observations(const BioObservationBatch& batch, const BioFitOp
         } else if (o.target_type == BIO_OBS_TARGET_BODY) {
             if (o.target_id >= static_cast<uint32_t>(m->nbody)) return BIO_ERR_INVALID_ARGUMENT;
         } else {
-            return BIO_ERR_INVALID_ARGUMENT; // unknown target kind
+            return BIO_ERR_INVALID_ARGUMENT;  // unknown target kind
         }
         const bool ok_finite = image ? finite2(o.point) : finite3(o.point);
         if (!ok_finite) return BIO_ERR_INVALID_ARGUMENT;
-        if (!(o.confidence > 0.0f)) { ++rejected; continue; }
+        if (!(o.confidence > 0.0f)) {
+            ++rejected;
+            continue;
+        }
         Active a;
         a.target_type = o.target_type;
         a.target_id = o.target_id;
@@ -592,7 +821,7 @@ int Simulator::fit_observations(const BioObservationBatch& batch, const BioFitOp
     out.max_abs_dq = 0.0;
     out.base_sim_time_ns = static_cast<int64_t>(d_->time * 1e9);
 
-    if (active.empty()) return BIO_ERR_INVALID_ARGUMENT; // nothing to fit
+    if (active.empty()) return BIO_ERR_INVALID_ARGUMENT;  // nothing to fit
 
     // ---- scratch: start from the CURRENT live posture --------------------------
     mjData* s = fit_scratch();
@@ -622,7 +851,7 @@ int Simulator::fit_observations(const BioObservationBatch& batch, const BioFitOp
 
     auto assemble = [&]() {
         mj_kinematics(m, s);
-        mj_comPos(m, s); // populate cdof so the Jacobians are valid
+        mj_comPos(m, s);  // populate cdof so the Jacobians are valid
         for (size_t k = 0; k < np; ++k) {
             const Active& a = active[k];
             double* jp = jac.data() + k * 3 * nv;
@@ -635,9 +864,13 @@ int Simulator::fit_observations(const BioObservationBatch& batch, const BioFitOp
                 mj_jac(m, s, jp, nullptr, wp, static_cast<int>(a.target_id));
             }
             inverse::FitPoint& p = pts[k];
-            p.world_pos[0] = wp[0]; p.world_pos[1] = wp[1]; p.world_pos[2] = wp[2];
+            p.world_pos[0] = wp[0];
+            p.world_pos[1] = wp[1];
+            p.world_pos[2] = wp[2];
             p.jac = jp;
-            p.obs[0] = a.obs[0]; p.obs[1] = a.obs[1]; p.obs[2] = a.obs[2];
+            p.obs[0] = a.obs[0];
+            p.obs[1] = a.obs[1];
+            p.obs[2] = a.obs[2];
             p.confidence = a.conf;
         }
     };
@@ -647,9 +880,8 @@ int Simulator::fit_observations(const BioObservationBatch& batch, const BioFitOp
     double first_rms = 0.0;
     for (uint32_t it = 0; it < max_iter; ++it) {
         assemble();
-        inverse::FitStepResult step =
-            inverse::fit_gauss_newton_step(pts.data(), static_cast<int>(np), nv, space, camp,
-                                           damping, dq.data());
+        inverse::FitStepResult step = inverse::fit_gauss_newton_step(
+            pts.data(), static_cast<int>(np), nv, space, camp, damping, dq.data());
         if (it == 0) first_rms = step.residual_rms;
         if (!step.ok || step.rows == 0) break;
         ++iters;
@@ -663,18 +895,27 @@ int Simulator::fit_observations(const BioObservationBatch& batch, const BioFitOp
             const int adr = m->jnt_qposadr[j];
             const double lo = m->jnt_range[2 * j + 0];
             const double hi = m->jnt_range[2 * j + 1];
-            if (s->qpos[adr] < lo) { s->qpos[adr] = lo; joint_clamped[j] = 1; }
-            else if (s->qpos[adr] > hi) { s->qpos[adr] = hi; joint_clamped[j] = 1; }
+            if (s->qpos[adr] < lo) {
+                s->qpos[adr] = lo;
+                joint_clamped[j] = 1;
+            } else if (s->qpos[adr] > hi) {
+                s->qpos[adr] = hi;
+                joint_clamped[j] = 1;
+            }
         }
 
         double max_dq = 0.0;
         for (int c = 0; c < nv; ++c) max_dq = std::fmax(max_dq, std::fabs(dq[c]));
-        if (max_dq < eps) { converged = true; break; }
+        if (max_dq < eps) {
+            converged = true;
+            break;
+        }
     }
 
     // Final residual at the candidate posture.
     assemble();
-    const double after_rms = inverse::fit_residual_rms(pts.data(), static_cast<int>(np), space, camp);
+    const double after_rms =
+        inverse::fit_residual_rms(pts.data(), static_cast<int>(np), space, camp);
 
     uint32_t clamped = 0;
     for (int j = 0; j < m->njnt; ++j) clamped += joint_clamped[j];
@@ -696,7 +937,7 @@ int Simulator::stage_fit_qpos(const double* qpos, uint32_t nq) {
     const mjModel* m = model_.handle();
     if (!qpos || nq != static_cast<uint32_t>(m->nq)) return BIO_ERR_INVALID_ARGUMENT;
     staged_fit_qpos_.assign(qpos, qpos + nq);
-    fit_pending_ = true; // consumed by apply_pending_fit() at the next frame boundary
+    fit_pending_ = true;  // consumed by apply_pending_fit() at the next frame boundary
     return BIO_OK;
 }
 
@@ -717,11 +958,11 @@ bool Simulator::run_frame(int64_t now_ns, state::StateSnapshot& out) {
 
     uint32_t frame_flags = 0;
 
-    apply_pending_fit(); // consume a staged kinematic-fit candidate at the boundary
+    apply_pending_fit();  // consume a staged kinematic-fit candidate at the boundary
     apply_activation(now_ns);
     apply_fusimotor();
     write_ctrl_to_data();
-    apply_extrinsic(); // stage mocap/xfrc/gravity into mjData before stepping
+    apply_extrinsic();  // stage mocap/xfrc/gravity into mjData before stepping
 
     // Number of physics steps for this frame is derived so that simulated time
     // advanced per frame tracks the activation interval with no long-run drift,
@@ -744,7 +985,7 @@ bool Simulator::run_frame(int64_t now_ns, state::StateSnapshot& out) {
     }
 
     // Missing-input flags for this frame.
-    const bool missing = (applied_wall_ns_ != now_ns); // no fresh frame applied now
+    const bool missing = (applied_wall_ns_ != now_ns);  // no fresh frame applied now
     if (missing && have_applied_) {
         frame_flags |= BIO_STATE_MISSING_INPUT;
         if (cfg_.missing_policy == BIO_MISSING_DECAY ||
@@ -811,7 +1052,8 @@ size_t Simulator::serialize(uint8_t* buf, size_t cap) const {
         off += static_cast<size_t>(m->nmocap) * 3 * sizeof(mjtNum);
         std::memcpy(buf + off, d_->mocap_quat, static_cast<size_t>(m->nmocap) * 4 * sizeof(mjtNum));
         off += static_cast<size_t>(m->nmocap) * 4 * sizeof(mjtNum);
-        std::memcpy(buf + off, d_->xfrc_applied, static_cast<size_t>(m->nbody) * 6 * sizeof(mjtNum));
+        std::memcpy(buf + off, d_->xfrc_applied,
+                    static_cast<size_t>(m->nbody) * 6 * sizeof(mjtNum));
     }
     return bytes;
 }
@@ -845,9 +1087,9 @@ bool Simulator::deserialize(const uint8_t* buf, size_t size) {
 
     mj_forward(m, d_);
     diverged_ = false;
-    fit_pending_ = false; // a restored state supersedes any staged kinematic fit
+    fit_pending_ = false;  // a restored state supersedes any staged kinematic fit
     last_warning_total_ = total_warnings(d_);
     return true;
 }
 
-} // namespace biomech::sim
+}  // namespace biomech::sim

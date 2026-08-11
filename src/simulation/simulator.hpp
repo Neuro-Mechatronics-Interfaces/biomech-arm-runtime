@@ -25,8 +25,8 @@ namespace biomech::sim {
 // into a BioFitCandidate + BioFitDiagnostics, adding the capture time and model
 // generation it owns. Residuals are in the batch's native units (pixels / metres).
 struct FitResult {
-    std::vector<double> qpos;      // proposed generalized position (length nq)
-    uint32_t space = 0;            // echoes BioObservationSpace
+    std::vector<double> qpos;  // proposed generalized position (length nq)
+    uint32_t space = 0;        // echoes BioObservationSpace
     uint32_t observation_count = 0;
     uint32_t matched_count = 0;
     uint32_t rejected_count = 0;
@@ -37,6 +37,19 @@ struct FitResult {
     double residual_rms_after = 0.0;
     double max_abs_dq = 0.0;
     int64_t base_sim_time_ns = 0;
+};
+
+// Output metadata from the ABI-minor-8 computed-muscle-control trajectory solve.
+// Activation storage is supplied by the caller; residuals are retained here so the
+// runtime can copy optional diagnostics without exposing MuJoCo types.
+struct CmcResult {
+    std::vector<double> tracking_residual;
+    uint32_t sub_movement_count = 0;
+    uint32_t infeasible_frame_count = 0;
+    uint32_t saturated_actuator_count = 0;
+    uint32_t analysis_lookahead_frames = 0;
+    double tracking_residual_rms = 0.0;
+    int64_t analysis_latency_ns = 0;
 };
 
 struct SimConfig {
@@ -59,7 +72,7 @@ struct SimConfig {
 };
 
 class Simulator {
-public:
+  public:
     // Borrows `model`, the activation input `ring`, and the fusimotor input
     // `fusimotor_ring` (all owned by the runtime). The fusimotor ring is sized to
     // the model's spindle-muscle count and carries per-spindle gamma drive.
@@ -109,8 +122,8 @@ public:
     // (inv_d_, lazily allocated) so the live integration state is never touched.
     // Called by the runtime under sim_mutex_. Returns BIO_OK, BIO_ERR_INFEASIBLE
     // (out still written), or BIO_ERR_INVALID_ARGUMENT.
-    int inverse_activation(const double* qpos, uint32_t nq, const double* qvel,
-                           const double* qacc, uint32_t nv, double* out_activation, uint32_t nu);
+    int inverse_activation(const double* qpos, uint32_t nq, const double* qvel, const double* qacc,
+                           uint32_t nv, double* out_activation, uint32_t nu);
     int inverse_activation_for_joints(const uint32_t* joint_index, const double* value,
                                       uint32_t count, int normalized, double* out_activation,
                                       uint32_t nu);
@@ -119,9 +132,8 @@ public:
     // discipline as inverse_activation. solve_activation_for_generalized_force
     // isometrically resolves the redundancy for a caller-supplied qfrc RHS;
     // bias_force returns the gravity+passive hold torque at qpos.
-    int solve_activation_for_generalized_force(const double* qpos, uint32_t nq,
-                                               const double* qfrc, uint32_t nv,
-                                               double* out_activation, uint32_t nu,
+    int solve_activation_for_generalized_force(const double* qpos, uint32_t nq, const double* qfrc,
+                                               uint32_t nv, double* out_activation, uint32_t nu,
                                                const double* activation_weights,
                                                const uint8_t* constrained_dofs);
     int bias_force(const double* qpos, uint32_t nq, double* out_qfrc, uint32_t nv);
@@ -134,6 +146,11 @@ public:
     int fit_observations(const BioObservationBatch& batch, const BioFitOptions& opts,
                          FitResult& out);
 
+    // Buffered computed-muscle-control solve (ABI minor 8). Uses cmc_d_, a dedicated
+    // scratch mjData distinct from live/inverse/fit state. Called under sim_mutex_.
+    int solve_cmc_trajectory(const BioCmcTrajectoryInput& input, const BioCmcOptions& options,
+                             double* out_activation, CmcResult& out);
+
     // Stage a fit candidate's generalized position for application at the next frame
     // boundary. Called by the runtime under sim_mutex_ (mutually excluded with
     // run_frame); the sim thread consumes it in run_frame. Copies qpos (already
@@ -142,7 +159,7 @@ public:
     // Drop any staged-but-unapplied fit (used by reset/restore).
     void clear_pending_fit() { fit_pending_ = false; }
 
-private:
+  private:
     void apply_activation(int64_t now_ns);
     // Core inverse solve on inv_d_: mj_inverse for the required generalized force,
     // then the shared static-opt stage below. The scratch qpos/qvel/qacc must
@@ -153,16 +170,17 @@ private:
     // moments/lengths/velocities populated), build A[dof,i]=moment_i*gain_i and
     // b[dof]=rhs[dof]-sum moment_i*bias_i, then solve min sum a^2 s.t. A a=b,
     // 0<=a<=1. Returns BIO_OK or BIO_ERR_INFEASIBLE (out still written).
-    int solve_static_opt_on_scratch(const double* rhs, double* out_activation, uint32_t nu,
-                                    const double* weights = nullptr,
+    int solve_static_opt_on_scratch(mjData* scratch, const double* rhs, double* out_activation,
+                                    uint32_t nu, const double* weights = nullptr,
                                     const uint8_t* constrained_dofs = nullptr);
-    mjData* inverse_scratch(); // lazily mj_makeData(inv_d_)
-    mjData* fit_scratch();     // lazily mj_makeData(fit_d_) for kinematic fit
+    mjData* inverse_scratch();  // lazily mj_makeData(inv_d_)
+    mjData* fit_scratch();      // lazily mj_makeData(fit_d_) for kinematic fit
+    mjData* cmc_scratch();      // lazily mj_makeData(cmc_d_) for CMC trajectory solve
     // Consume a staged fit candidate into d_ before stepping (frame boundary). Runs
     // on the sim thread inside run_frame under sim_mutex_.
     void apply_pending_fit();
     void apply_fusimotor();
-    void apply_extrinsic();        // stage mocap/xfrc/gravity into mjData
+    void apply_extrinsic();  // stage mocap/xfrc/gravity into mjData
     void extract_afferents(state::StateSnapshot& out);
     void write_ctrl_to_data();
     // Extra bytes appended to the integration-state blob for mocap/xfrc (format 2).
@@ -172,15 +190,16 @@ private:
     transport::SpscActivationRing& ring_;
     transport::SpscActivationRing& fusimotor_ring_;
     SimConfig cfg_;
-    SubstepScheduler stepper_; // derives substeps/frame from interval & timestep
+    SubstepScheduler stepper_;  // derives substeps/frame from interval & timestep
     mjData* d_ = nullptr;
     mjData* inv_d_ = nullptr;  // scratch for inverse activation (ABI minor 4), lazy
     mjData* fit_d_ = nullptr;  // scratch for external kinematic fit (ABI minor 7), lazy
+    mjData* cmc_d_ = nullptr;  // scratch for CMC activation trajectory (ABI minor 8), lazy
 
     // --- External kinematic fit staging (ABI minor 7). staged_fit_qpos_ is written
     // by stage_fit_qpos() (runtime, under sim_mutex_) and consumed by the sim thread
     // in run_frame via apply_pending_fit(), so mjData stays single-writer. --------
-    std::vector<double> staged_fit_qpos_; // nq, applied at the next frame boundary
+    std::vector<double> staged_fit_qpos_;  // nq, applied at the next frame boundary
     bool fit_pending_ = false;
 
     // Current excitation applied to mjData.ctrl (double precision internally).
@@ -193,7 +212,7 @@ private:
     int64_t input_source_time_ns_ = 0;
     int64_t applied_wall_ns_ = 0;
     int64_t last_fresh_wall_ns_ = 0;
-    int64_t newest_source_time_ns_ = 0; // for staleness comparison
+    int64_t newest_source_time_ns_ = 0;  // for staleness comparison
 
     // Scratch record drained from the ring (avoids per-frame allocation).
     transport::ActivationRecord scratch_;
@@ -209,9 +228,9 @@ private:
     bool gravity_set_ = false;
 
     // --- Fusimotor / afferent (Feature B) ------------------------------------
-    transport::ActivationRecord fusi_scratch_; // drained from the fusimotor ring
-    std::vector<double> fusimotor_;   // per-spindle gamma (EXPLICIT), default 1.0
-    std::vector<double> emg_scratch_; // per-spindle alpha/EMG drive (FROM_ALPHA)
+    transport::ActivationRecord fusi_scratch_;  // drained from the fusimotor ring
+    std::vector<double> fusimotor_;             // per-spindle gamma (EXPLICIT), default 1.0
+    std::vector<double> emg_scratch_;           // per-spindle alpha/EMG drive (FROM_ALPHA)
 
     state::Counters counters_;
     uint64_t frame_index_ = 0;
@@ -219,6 +238,6 @@ private:
     int last_warning_total_ = 0;
 };
 
-} // namespace biomech::sim
+}  // namespace biomech::sim
 
-#endif // BIOMECH_SIM_SIMULATOR_HPP
+#endif  // BIOMECH_SIM_SIMULATOR_HPP

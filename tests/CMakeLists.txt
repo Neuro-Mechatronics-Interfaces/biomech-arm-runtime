@@ -77,6 +77,16 @@ target_include_directories(test_kinematic_fit PRIVATE
     ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/include)
 add_test(NAME kinematic_fit COMMAND test_kinematic_fit)
 
+# Computed-muscle-control trajectory kernel (ABI minor 8): non-uniform local-
+# polynomial differentiation must retain deceleration, runtime speed-minimum
+# segmentation must split two minimum-jerk lobes, and the tracking law is signed.
+add_executable(test_cmc_trajectory
+    inverse/test_cmc_trajectory.cpp
+    ${CMAKE_SOURCE_DIR}/src/inverse/cmc_trajectory.cpp)
+target_include_directories(test_cmc_trajectory PRIVATE
+    ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME cmc_trajectory COMMAND test_cmc_trajectory)
+
 # Active biomechanical regression (Phase 3F): run the native lockstep physcheck
 # on a packaged model when it is present (packaged models are gitignored and
 # regenerated, so this is conditional rather than a hard dependency). Verified
@@ -133,6 +143,16 @@ if(EXISTS ${_elbow_xml_fit} AND NOT BIOMECH_TRANSPORT_TESTS_ONLY)
     target_link_libraries(test_kinematic_fit_abi PRIVATE biomech::biomech)
     biomech_copy_mujoco_runtime(test_kinematic_fit_abi)
     add_test(NAME kinematic_fit_abi COMMAND test_kinematic_fit_abi ${_elbow_xml_fit})
+
+    # Buffered CMC activation trajectory (ABI minor 8): known triphasic drive,
+    # antagonist braking recovery, forward replay, segmentation/timeline, scratch
+    # isolation, generation provenance, and malformed-input behavior.
+    add_executable(test_cmc_trajectory_abi api/test_cmc_trajectory_abi.cpp)
+    target_include_directories(test_cmc_trajectory_abi PRIVATE
+        ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/include)
+    target_link_libraries(test_cmc_trajectory_abi PRIVATE biomech::biomech)
+    biomech_copy_mujoco_runtime(test_cmc_trajectory_abi)
+    add_test(NAME cmc_trajectory_abi COMMAND test_cmc_trajectory_abi ${_elbow_xml_fit})
 endif()
 
 # Additional test groups (api/physics/performance/replay) that exercise the full

@@ -19,19 +19,9 @@
 
 ## Why
 
-A downstream consumer (the MyoHID Android app) calibrates a per-digit
-EMG→muscle-activation adapter against a *target* activation. Its previous target
-was heuristic: "the muscles a lookup table names for this movement, all at the
-analog gauge level, everything else 0" — which ignores moment arms, gravity,
-muscle redundancy, and velocity terms. This feature exposes the physically-correct
-target instead: for a desired posture/trajectory, the muscle activations that
-would actually produce it under the model.
+A downstream consumer (the MyoHID Android app) calibrates a per-digit EMG→muscle-activation adapter against a *target* activation. Its previous target was heuristic: "the muscles a lookup table names for this movement, all at the analog gauge level, everything else 0" — which ignores moment arms, gravity, muscle redundancy, and velocity terms. This feature exposes the physically-correct target instead: for a desired posture/trajectory, the muscle activations that would actually produce it under the model.
 
-This is the inverse of the forward real-time path
-(`submitActivationFrame → physics → pollState`). It is **additive** and
-**control-plane**: it never touches the lock-free activation/state triple buffer,
-never runs on the poll/submit hot path, and does not perturb a running forward
-simulation beyond briefly taking the sim mutex.
+This is the inverse of the forward real-time path (`submitActivationFrame → physics → pollState`). It is **additive** and **control-plane**: it never touches the lock-free activation/state triple buffer, never runs on the poll/submit hot path, and does not perturb a running forward simulation beyond briefly taking the sim mutex.
 
 ## The two-stage pipeline
 
@@ -39,27 +29,13 @@ For a kinematic target `(qpos, qvel?, qacc?)`:
 
 ### 1. Inverse dynamics (MuJoCo)
 
-On a **dedicated scratch `mjData`** (`inv_d_`, distinct from the live `d_`), set
-`qpos`, `qvel` (0 if omitted), `qacc` (0 if omitted → a quasi-static *hold*), then
-call `mj_inverse`. The result `d->qfrc_inverse` is the generalized force the
-actuators must supply, **already net of gravity, passive muscle force, and the
-Coriolis/centrifugal bias** (MuJoCo moves those to the other side of the inverse
-equation). So a gravity-loaded hold produces a nonzero antigravity `qfrc_inverse`,
-and the solve returns nonzero antigravity activation even at a "0" gauge level.
+On a **dedicated scratch `mjData`** (`inv_d_`, distinct from the live `d_`), set `qpos`, `qvel` (0 if omitted), `qacc` (0 if omitted → a quasi-static *hold*), then call `mj_inverse`. The result `d->qfrc_inverse` is the generalized force the actuators must supply, **already net of gravity, passive muscle force, and the Coriolis/centrifugal bias** (MuJoCo moves those to the other side of the inverse equation). So a gravity-loaded hold produces a nonzero antigravity `qfrc_inverse`, and the solve returns nonzero antigravity activation even at a "0" gauge level.
 
-`mj_inverse` also populates the sparse transmission moments
-(`actuator_moment`/`moment_rownnz`/`moment_rowadr`/`moment_colind`) and the
-per-actuator `actuator_length`/`actuator_velocity` used next.
+`mj_inverse` also populates the sparse transmission moments (`actuator_moment`/`moment_rownnz`/`moment_rowadr`/`moment_colind`) and the per-actuator `actuator_length`/`actuator_velocity` used next.
 
 ### 2. Static optimization (muscle redundancy → activation)
 
-MuJoCo's actuator force is affine in the activation:
-`force_i = gain_i(l,v)·a_i + bias_i(l)`, where for a muscle actuator `gain_i` is
-the force-length-velocity curve value (`mju_muscleGain`, negative) and `bias_i` is
-the passive force (`mju_muscleBias`); affine/fixed actuators use their
-`gainprm`/`biasprm`. The joint-space balance `qfrc_actuator = Σ_i moment_i·force_i`
-must equal `qfrc_inverse`. Folding the gain into the constraint matrix makes the
-decision variable the activation directly:
+MuJoCo's actuator force is affine in the activation: `force_i = gain_i(l,v)·a_i + bias_i(l)`, where for a muscle actuator `gain_i` is the force-length-velocity curve value (`mju_muscleGain`, negative) and `bias_i` is the passive force (`mju_muscleBias`); affine/fixed actuators use their `gainprm`/`biasprm`. The joint-space balance `qfrc_actuator = Σ_i moment_i·force_i` must equal `qfrc_inverse`. Folding the gain into the constraint matrix makes the decision variable the activation directly:
 
 ```
 A[dof, i] = moment_{i,dof} · gain_i
@@ -73,10 +49,7 @@ minimize   Σ_i a_i²          (activation-squared objective)
 subject to A a = b ,  0 ≤ a_i ≤ 1
 ```
 
-returning `a` — one activation per actuator, in manifest order, length
-`channelCount` (== `nu`), each clamped to `[0,1]`. This is **identical in shape and
-order to what `submitActivationFrame` consumes**, so MyoHID can regress EMG
-features against it directly.
+returning `a` — one activation per actuator, in manifest order, length `channelCount` (== `nu`), each clamped to `[0,1]`. This is **identical in shape and order to what `submitActivationFrame` consumes**, so MyoHID can regress EMG features against it directly.
 
 #### The solver (`src/inverse/static_optimization.cpp`)
 
@@ -86,15 +59,7 @@ A MuJoCo-free **bounded-variable least squares** (BVLS) active-set method on
 minimize  ‖A a − b‖²  +  ε·Σ_i w_i a_i² ,   a ∈ [0,1]
 ```
 
-The `ε·W` term (ε default 1e-6, weights default 1) makes every free-variable
-normal matrix strictly positive-definite, so each active-set iteration is a
-well-defined dense solve — robust even for a rank-deficient `A` or an infeasible
-target (then it returns the least-squares projection). The active set does the
-standard *drop* (clamp a violated free variable to its bound) + *add* (release a
-bound variable whose objective gradient points inward) loop; each step changes one
-variable's membership, so it terminates. `nu` is modest (muscle count), so the
-dense per-iteration solve is cheap, and this is a control-plane call, not the hot
-path.
+The `ε·W` term (ε default 1e-6, weights default 1) makes every free-variable normal matrix strictly positive-definite, so each active-set iteration is a well-defined dense solve — robust even for a rank-deficient `A` or an infeasible target (then it returns the least-squares projection). The active set does the standard *drop* (clamp a violated free variable to its bound) + *add* (release a bound variable whose objective gradient points inward) loop; each step changes one variable's membership, so it terminates. `nu` is modest (muscle count), so the dense per-iteration solve is cheap, and this is a control-plane call, not the hot path.
 
 - **Objective chosen:** minimize Σ aᵢ² (activation-squared). The solver also
   accepts per-actuator weights (to switch to Σ (fᵢ/F0ᵢ)² one would pass
@@ -106,12 +71,7 @@ path.
   clamped activation*, so a C caller sees both the status and the saturated
   vector — never a silent clamp. `BIO_OK` means within tolerance.
 
-The QP kernel is unit-tested standalone (no MuJoCo) on synthetic moment/gain
-matrices: identity (feasible), `[1 1]` (equal min-effort split), weighted split
-(0.8/0.2), an antagonist pair (extensor stays silent), a bound-selection case,
-over-capacity (saturates at 1, residual reported), wrong-sign (floored at 0), and
-the empty-constraint case. This is the behaviour-verifiable contract MyoHID's
-`BiomechAdapterFitter` builds against.
+The QP kernel is unit-tested standalone (no MuJoCo) on synthetic moment/gain matrices: identity (feasible), `[1 1]` (equal min-effort split), weighted split (0.8/0.2), an antagonist pair (extensor stays silent), a bound-selection case, over-capacity (saturates at 1, residual reported), wrong-sign (floored at 0), and the empty-constraint case. This is the behaviour-verifiable contract MyoHID's `BiomechAdapterFitter` builds against.
 
 ## API
 
@@ -132,36 +92,17 @@ int bio_inverse_activation_for_joints(BioHandle* h,
                                       double* out_activation, uint32_t nu);
 ```
 
-`nq`/`nv`/`nu` must equal the model dimensions (`nu == channelCount`). Returns
-`BIO_OK`, `BIO_ERR_INFEASIBLE` (result still written), or
-`BIO_ERR_INVALID_ARGUMENT`. Both take the sim mutex briefly and run on the scratch
-`mjData`.
+`nq`/`nv`/`nu` must equal the model dimensions (`nu == channelCount`). Returns `BIO_OK`, `BIO_ERR_INFEASIBLE` (result still written), or `BIO_ERR_INVALID_ARGUMENT`. Both take the sim mutex briefly and run on the scratch `mjData`.
 
-`bio_inverse_activation_for_joints` starts from keyframe 0 (or `qpos0` if the
-model has no keyframes), sets each listed joint, and holds (zero velocity/accel).
-`joint_index[k]` is a MuJoCo joint id from the manifest `joints` list; each must be
-a **single-DOF hinge or slide**. With `normalized != 0`, `value[k] ∈ [0,1]` maps
-across that joint's `range` (rejected if the joint has no finite range); otherwise
-`value[k]` is absolute (radians / metres).
+`bio_inverse_activation_for_joints` starts from keyframe 0 (or `qpos0` if the model has no keyframes), sets each listed joint, and holds (zero velocity/accel). `joint_index[k]` is a MuJoCo joint id from the manifest `joints` list; each must be a **single-DOF hinge or slide**. With `normalized != 0`, `value[k] ∈ [0,1]` maps across that joint's `range` (rejected if the joint has no finite range); otherwise `value[k]` is absolute (radians / metres).
 
 ### Optional site IK — NOT added
 
-`bio_ik_site` (damped-least-squares reaching IK for a Cartesian site target) was
-considered and **deliberately not implemented**: the finger/wrist calibration is
-joint-space, so it is not needed, and a DLS site-IK loop is not compile/behaviour-
-verifiable here without MuJoCo. If a reaching use-case appears, it would be a
-further additive entry point (solve `qpos` for a site pose, then feed that `qpos`
-into `bio_inverse_activation`).
+`bio_ik_site` (damped-least-squares reaching IK for a Cartesian site target) was considered and **deliberately not implemented**: the finger/wrist calibration is joint-space, so it is not needed, and a DLS site-IK loop is not compile/behaviour- verifiable here without MuJoCo. If a reaching use-case appears, it would be a further additive entry point (solve `qpos` for a site pose, then feed that `qpos` into `bio_inverse_activation`).
 
 ## Joint metadata (manifest / ModelInfo)
 
-The joint list the consumer needs to address joints by name was already published
-in the manifest since `schema_version` 2 — the `joints` array carries
-`{index, name, type, qposadr, dofadr, limited, range[2]}` per joint (resolve-once,
-same rule as actuators/sites). No manifest structure changed for ABI minor 4; the
-Android `ModelInfo` now surfaces it as `joints: List<JointInfo>` with a
-`jointIndex(name)` helper. Sites are already exposed via `sitePose`. Availability
-of the inverse pipeline itself is gated on `bio_abi_version()` reporting minor ≥ 4.
+The joint list the consumer needs to address joints by name was already published in the manifest since `schema_version` 2 — the `joints` array carries `{index, name, type, qposadr, dofadr, limited, range[2]}` per joint (resolve-once, same rule as actuators/sites). No manifest structure changed for ABI minor 4; the Android `ModelInfo` now surfaces it as `joints: List<JointInfo>` with a `jointIndex(name)` helper. Sites are already exposed via `sitePose`. Availability of the inverse pipeline itself is gated on `bio_abi_version()` reporting minor ≥ 4.
 
 ## Consumer contract (MyoHID ↔ runtime)
 
@@ -197,3 +138,7 @@ of the inverse pipeline itself is gated on `bio_abi_version()` reporting minor �
   and existing manifest/state fields are unchanged (forward path byte-identical).
 - Contacts are assumed absent at the target posture (free-space calibration
   postures); inverse dynamics through contact is out of scope.
+
+## Dynamic trajectories and triphasic braking
+
+The ABI-minor-4 entry points remain per-instant inverse/static-optimization solves. They cannot by themselves preserve sub-movement boundaries or replay activation dynamics, and a free-space static posture cannot reveal simultaneous zero-net-torque co-contraction. ABI minor 8 adds `bio_solve_cmc_trajectory` for buffered motion histories. It uses this same static-optimization second stage inside computed-torque forward replay so acceleration, antagonist deceleration, and agonist settling remain sequential. See [cmc_activation.md](cmc_activation.md).

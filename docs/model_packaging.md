@@ -1,10 +1,6 @@
 # Model packaging (Phase 2)
 
-`tools/model_packager` turns a MyoSuite/MuJoCo MJCF entry model into a
-self-contained, validated package that the native runtime loads without MyoSuite
-or any Python at runtime. Validation uses the native `model_probe` executable,
-which links the exact pinned MuJoCo (3.2.6) the runtime uses — so the MuJoCo
-Python bindings are never required.
+`tools/model_packager` turns a MyoSuite/MuJoCo MJCF entry model into a self-contained, validated package that the native runtime loads without MyoSuite or any Python at runtime. Validation uses the native `model_probe` executable, which links the exact pinned MuJoCo (3.2.6) the runtime uses — so the MuJoCo Python bindings are never required.
 
 ## Pipeline
 
@@ -31,25 +27,16 @@ entry MJCF
 
 ## Obtaining MyoSuite model assets
 
-MyoSuite is a **source of models only** — not a runtime dependency. It is pinned
-and vendored by a bootstrap script (records exact commits in `versions.lock`):
+MyoSuite is a **source of models only** — not a runtime dependency. It is pinned and vendored by a bootstrap script (records exact commits in `versions.lock`):
 
 ```powershell
 pwsh tools/bootstrap/fetch_myosuite.ps1
 $env:MYOSUITE_ROOT = "$PWD\vendor\myosuite"   # or pass --source-root
 ```
 
-This blob-filters the clone, checks out the pinned MyoSuite commit, initializes
-**only** the `myo_sim` (SimHive) submodule at its pinned commit — the manipulation-
-object submodules are not needed — and verifies both HEADs.
+This blob-filters the clone, checks out the pinned MyoSuite commit, initializes **only** the `myo_sim` (SimHive) submodule at its pinned commit — the manipulation- object submodules are not needed — and verifies both HEADs.
 
-The alias table in `tools/model_packager/config/models.json` maps
-`myoElbow / myoHand / myoArmNoHandMuscles / myoArm` to their simhive entry paths
-relative to the source root (verified against the pinned tree). Explicit `--entry`
-always overrides an alias. See [`myosuite_models.md`](myosuite_models.md) for the
-pinned commits, verified dimensions, timing policy, activation semantics, state
-schema, benchmarks, and the note that `myoArmNoHandMuscles` has no standalone XML
-(it is an mjSpec runtime edit of `myoarm.xml`).
+The alias table in `tools/model_packager/config/models.json` maps `myoElbow / myoHand / myoArmNoHandMuscles / myoArm` to their simhive entry paths relative to the source root (verified against the pinned tree). Explicit `--entry` always overrides an alias. See [`myosuite_models.md`](myosuite_models.md) for the pinned commits, verified dimensions, timing policy, activation semantics, state schema, benchmarks, and the note that `myoArmNoHandMuscles` has no standalone XML (it is an mjSpec runtime edit of `myoarm.xml`).
 
 ## Packaging a model
 
@@ -128,8 +115,7 @@ Nonzero exit on any failure (dependency, validation, or packaging error).
 
 ## Manifest fields
 
-`model_manifest.json` is the shared runtime manifest (`schema_version: 2`, the
-same shape `bio_get_manifest` returns) plus a `package` envelope:
+`model_manifest.json` is the shared runtime manifest (`schema_version: 4`, the same shape `bio_get_manifest` returns) plus a `package` envelope:
 
 - top level: `model_id`, `model_display_name`, `mujoco_version`,
   `physics_timestep_s`, `substeps_per_frame`, `frame_period_s`, `counts`
@@ -151,24 +137,15 @@ bin\biomech_server.exe --model-package models\packaged\arm26 --frames 200
 bin\biomech_benchmark.exe --model-package models\packaged\arm26 --seconds 10
 ```
 
-A directory argument is auto-detected as a package (resolved to
-`model/model.xml`, else `model.mjb`); a file argument is loaded directly. The
-apps discover channel count and dimensions from the model — nothing is hard-coded.
+A directory argument is auto-detected as a package (resolved to `model/model.xml`, else `model.mjb`); a file argument is loaded directly. The apps discover channel count and dimensions from the model — nothing is hard-coded.
 
 ## `.mjb` limitations
 
-`.mjb` is a compiled binary tied to the exact MuJoCo version (3.2.6 here) and
-platform. It is a deployment convenience, not the portable artifact — the XML
-package is authoritative. `--emit-mjb` compiles it only after XML validation
-passes, reloads it, and checks that `nq/nv/nu/na` match the XML-loaded model
-(recorded under `package.mjb`). Do not ship a `.mjb` across MuJoCo versions.
+`.mjb` is a compiled binary tied to the exact MuJoCo version (3.2.6 here) and platform. It is a deployment convenience, not the portable artifact — the XML package is authoritative. `--emit-mjb` compiles it only after XML validation passes, reloads it, and checks that `nq/nv/nu/na` match the XML-loaded model (recorded under `package.mjb`). Do not ship a `.mjb` across MuJoCo versions.
 
 ## Reproducibility
 
-By default timestamps are omitted, so identical inputs yield a byte-identical
-package and a stable `package_hash` (verified by `test_deterministic_output_hash`
-and by repackaging arm26). Pass `--timestamp` to record wall-clock time when
-provenance requires it.
+By default timestamps are omitted, so identical inputs yield a byte-identical package and a stable `package_hash` (verified by `test_deterministic_output_hash` and by repackaging arm26). Pass `--timestamp` to record wall-clock time when provenance requires it.
 
 ## Tests
 
@@ -179,9 +156,7 @@ $env:PATH = "$PWD\build\windows-prebuilt-release-msvc\bin;$env:PATH"
 python -m pytest tests\model_packager -q
 ```
 
-Resolver and name tests need no MuJoCo. Packaging tests need `model_probe`
-(skipped otherwise). The MyoSuite test is skipped with a reason unless
-`MYOSUITE_ROOT` is set.
+Resolver and name tests need no MuJoCo. Packaging tests need `model_probe` (skipped otherwise). The MyoSuite test is skipped with a reason unless `MYOSUITE_ROOT` is set.
 
 ## Known limitations / next steps
 
@@ -196,6 +171,4 @@ Resolver and name tests need no MuJoCo. Packaging tests need `model_probe`
 - Personalization (Phase 7) will hook into this pipeline (apply subject
   parameters while staging), not the runtime loop.
 
-**Next model in the progression:** `myoElbow` → `myoHand` →
-`myoArmNoHandMuscles` → `myoArm`. With `MYOSUITE_ROOT` set, run the alias command
-above; the same pipeline applies with no model-specific code.
+**Next model in the progression:** `myoElbow` → `myoHand` → `myoArmNoHandMuscles` → `myoArm`. With `MYOSUITE_ROOT` set, run the alias command above; the same pipeline applies with no model-specific code.

@@ -1,10 +1,6 @@
 # Android port — architecture, toolchain, and build
 
-This document describes the Android (`arm64-v8a`) port of the native biomechanical
-runtime: how it is structured, the pinned toolchain, how to build the AAR and the
-sample APK, and the current blockers. The stable product remains the native runtime
-and its C ABI (`include/biomech/biomech_api.h`); Android, Kotlin, and JNI are
-replaceable layers on top of it.
+This document describes the Android (`arm64-v8a`) port of the native biomechanical runtime: how it is structured, the pinned toolchain, how to build the AAR and the sample APK, and the current blockers. The stable product remains the native runtime and its C ABI (`include/biomech/biomech_api.h`); Android, Kotlin, and JNI are replaceable layers on top of it.
 
 ## Layout
 
@@ -23,12 +19,7 @@ android/
 └── biomech-sample/              standalone validation app (Compose, no BLE/EMG)
 ```
 
-The native runtime is **reused, not duplicated**: the module's
-`src/main/cpp/CMakeLists.txt` compiles the existing `src/**/*.cpp` from the repo
-root directly. The only platform-specific file, `src/windows/hires_clock.cpp`,
-already has a portable (`#else`) path; the Android build reaches it and adds
-`setpriority`-based thread priority under `__ANDROID__`. No Windows-only behavior
-(`TIME_CRITICAL`, `timeBeginPeriod`, Win32 threads) is compiled on Android.
+The native runtime is **reused, not duplicated**: the module's `src/main/cpp/CMakeLists.txt` compiles the existing `src/**/*.cpp` from the repo root directly. The only platform-specific file, `src/windows/hires_clock.cpp`, already has a portable (`#else`) path; the Android build reaches it and adds `setpriority`-based thread priority under `__ANDROID__`. No Windows-only behavior (`TIME_CRITICAL`, `timeBeginPeriod`, Win32 threads) is compiled on Android.
 
 ## Architecture
 
@@ -58,8 +49,7 @@ already has a portable (`#else`) path; the Android build reaches it and adds
 
 ## Pinned Android toolchain
 
-Chosen to match the read-only MyoHID reference project so the AAR drops in without a
-toolchain bump.
+Chosen to match the read-only MyoHID reference project so the AAR drops in without a toolchain bump.
 
 | Component     | Version            | Where pinned                         |
 |---------------|--------------------|--------------------------------------|
@@ -76,31 +66,20 @@ toolchain bump.
 | MuJoCo        | 3.2.6 (from source)| `gradle.properties` (`biomech.mujocoTag`) |
 | Compose BOM   | 2025.02.00         | `gradle/libs.versions.toml`          |
 
-With Android SDK auto-download enabled (the default), the Android Gradle Plugin
-**auto-provisions** these exact NDK and CMake versions on the first native build
-(observed here: AGP installed NDK `27.2.12479018` automatically from the `ndkVersion`
-pin). If auto-download is disabled, install them once:
+With Android SDK auto-download enabled (the default), the Android Gradle Plugin **auto-provisions** these exact NDK and CMake versions on the first native build (observed here: AGP installed NDK `27.2.12479018` automatically from the `ndkVersion` pin). If auto-download is disabled, install them once:
 
 ```powershell
 # From the Android SDK cmdline-tools:
 sdkmanager "ndk;27.2.12479018" "cmake;3.22.1"
 ```
 
-`:biomech-runtime` runs a `preflightNativeToolchain` task that logs this exact
-command as a warning if either is missing (it does not block AGP's auto-provisioning).
+`:biomech-runtime` runs a `preflightNativeToolchain` task that logs this exact command as a warning if either is missing (it does not block AGP's auto-provisioning).
 
 ## MuJoCo Android build
 
-`src/main/cpp/CMakeLists.txt` fetches MuJoCo 3.2.6 from source via `FetchContent`
-(overridable with `-Dbiomech.mujocoTag=` or a local `BIOMECH_MUJOCO_SOURCE_DIR`) and
-builds only the core `mujoco` shared library. Disabled: `MUJOCO_BUILD_SIMULATE`,
-`MUJOCO_BUILD_EXAMPLES`, `MUJOCO_BUILD_TESTS`, `MUJOCO_TEST_PYTHON_UTIL`, AVX
-intrinsics (x86-only). No GLFW, no Python, no desktop `simulate`.
+`src/main/cpp/CMakeLists.txt` fetches MuJoCo 3.2.6 from source via `FetchContent` (overridable with `-Dbiomech.mujocoTag=` or a local `BIOMECH_MUJOCO_SOURCE_DIR`) and builds only the core `mujoco` shared library. Disabled: `MUJOCO_BUILD_SIMULATE`, `MUJOCO_BUILD_EXAMPLES`, `MUJOCO_BUILD_TESTS`, `MUJOCO_TEST_PYTHON_UTIL`, AVX intrinsics (x86-only). No GLFW, no Python, no desktop `simulate`.
 
-Linkage layout (the simpler reliable arrangement): **two shared libraries** packaged
-in the AAR — `libmujoco.so` and `libbiomech_android.so` (which links it), plus
-`libc++_shared.so`. The Windows `mujoco.dll` and the packaged `.mjb` are never used
-on Android.
+Linkage layout (the simpler reliable arrangement): **two shared libraries** packaged in the AAR — `libmujoco.so` and `libbiomech_android.so` (which links it), plus `libc++_shared.so`. The Windows `mujoco.dll` and the packaged `.mjb` are never used on Android.
 
 Two Android-specific adaptations were needed and are applied automatically:
 
@@ -115,9 +94,7 @@ Two Android-specific adaptations were needed and are applied automatically:
    lld, so the Release link fails with `invalid linker name '-fuse-ld=gold'`.
    Turning IPO off for the `mujoco` and `biomech_android` targets keeps them on lld.
 
-AGP is also told to build **only** the `biomech_android` target (`targets` filter),
-so MuJoCo's sample/plugin executables (`user_eg*`, which need qhull symbols) are
-never linked.
+AGP is also told to build **only** the `biomech_android` target (`targets` filter), so MuJoCo's sample/plugin executables (`user_eg*`, which need qhull symbols) are never linked.
 
 ## Building
 
@@ -149,16 +126,9 @@ adb devices
 
 ## Packaged model.xml must be self-consistent for direct-XML loading
 
-The desktop path can load `model/model.mjb`; Android deliberately does not (it loads
-`model/model.xml`). This surfaced a latent packaging issue: the generated
-`model.xml` used relative include/mesh/texture paths (`../elbow/assets/…`,
-`meshdir=".."`) that do **not** match the packaged directory layout
-(`model/includes/…`, `model/meshes/…`, `model/textures/…`), and the decorative
-scene include referenced a mesh (`human_lowpoly.stl`) that was not packaged. Loading
-the XML directly therefore failed with `BIO_ERR_MODEL_LOAD`.
+The desktop path can load `model/model.mjb`; Android deliberately does not (it loads `model/model.xml`). This surfaced a latent packaging issue: the generated `model.xml` used relative include/mesh/texture paths (`../elbow/assets/…`, `meshdir=".."`) that do **not** match the packaged directory layout (`model/includes/…`, `model/meshes/…`, `model/textures/…`), and the decorative scene include referenced a mesh (`human_lowpoly.stl`) that was not packaged. Loading the XML directly therefore failed with `BIO_ERR_MODEL_LOAD`.
 
-For a package to load via `model.xml` on Android, the entry file must use paths that
-resolve against the packaged tree, e.g. for the myo models:
+For a package to load via `model.xml` on Android, the entry file must use paths that resolve against the packaged tree, e.g. for the myo models:
 
 ```xml
 <compiler meshdir="meshes/myosuite/simhive/myo_sim" texturedir="textures/myosuite/simhive/myo_sim"/>
@@ -166,50 +136,26 @@ resolve against the packaged tree, e.g. for the myo models:
 <include file="includes/myosuite/simhive/myo_sim/<part>/assets/<part>_body.xml"/>
 ```
 
-with `../myo_sim/meshes/X.stl` mesh references resolving to
-`meshes/myosuite/simhive/myo_sim/meshes/X.stl`. **This correction belongs in
-`tools/model_packager`** (emit a direct-XML-loadable entry and package every
-referenced asset). The committed packages were corrected to this form so the three
-models load on-device; regenerating them through a fixed packager should reproduce
-it.
+with `../myo_sim/meshes/X.stl` mesh references resolving to `meshes/myosuite/simhive/myo_sim/meshes/X.stl`. **This correction belongs in `tools/model_packager`** (emit a direct-XML-loadable entry and package every referenced asset). The committed packages were corrected to this form so the three models load on-device; regenerating them through a fixed packager should reproduce it.
 
 ## Model packaging on Android
 
-The authoritative artifact is the packaged **XML** tree (`model/model.xml` +
-`includes/` + `meshes/` + `textures/` + `manifest/` + `metadata/`), staged into the
-host app's assets (the sample stages `models/packaged/<id>`, excluding the ~50 MB
-`.mjb`). `ModelAssets.ensureExtracted` copies it once into private `filesDir`,
-verifies every file's SHA-256 against `manifest/dependency_manifest.json`, records
-the package hash as an extraction marker, and re-extracts only when that hash
-changes. MuJoCo then loads `model/model.xml` with ordinary relative-path mesh/texture
-resolution. A `mjVFS` + `AAssetManager` loader is a documented future option, not a
-blocker for the first port.
+The authoritative artifact is the packaged **XML** tree (`model/model.xml` + `includes/` + `meshes/` + `textures/` + `manifest/` + `metadata/`), staged into the host app's assets (the sample stages `models/packaged/<id>`, excluding the ~50 MB `.mjb`). `ModelAssets.ensureExtracted` copies it once into private `filesDir`, verifies every file's SHA-256 against `manifest/dependency_manifest.json`, records the package hash as an extraction marker, and re-extracts only when that hash changes. MuJoCo then loads `model/model.xml` with ordinary relative-path mesh/texture resolution. A `mjVFS` + `AAssetManager` loader is a documented future option, not a blocker for the first port.
 
 ## Versioning policy
 
 | Surface              | Version    | Compatibility rule                         |
 |----------------------|------------|--------------------------------------------|
-| Android library      | 0.7.0      | semver; consumer coordinate `local.biomech:biomech-runtime` |
-| C ABI                | 0.7.0 (major 0, minor 7) | `BIOMECH_ABI_VERSION_*`; additive within a major. Minor 7 adds the external kinematic fit (`bio_fit_observations` / `bio_apply_fit_candidate`, see [`kinematic_fit.md`](kinematic_fit.md)) |
-| Model manifest schema| 3          | `schema_version` in `model_manifest.json`; schema 3 adds the `kinematic_fit` capability section |
+| Android library      | 0.8.0      | semver; consumer coordinate `local.biomech:biomech-runtime` |
+| C ABI                | 0.8.0 (major 0, minor 8) | `BIOMECH_ABI_VERSION_*`; additive within a major. Minor 8 adds buffered CMC activation trajectories (`bio_solve_cmc_trajectory`, see [`cmc_activation.md`](cmc_activation.md)) |
+| Model manifest schema| 4          | `schema_version` in `model_manifest.json`; schema 4 adds `cmc_activation_trajectory` while retaining schema 3 `kinematic_fit` |
 | `.bactr` schema      | 1          | `kSchemaVersion`; reader rejects other majors |
 | MuJoCo               | 3.2.6      | pinned; do not bump for the port           |
 
 ## Visualization
 
-Implemented in the intended order: (1) headless runtime, (2) numeric state panel,
-(3) a `Canvas`-based **landmark** view (`LandmarkCanvas`) drawing the profile's site
-positions and an approximate articulated chain. This is explicitly **not** an
-anatomical mesh renderer. A richer OpenGL ES 3 renderer driven by `mjv_updateScene`
-→ `mjvScene` is a separate later milestone (MuJoCo's desktop `mjr_*` renderer is not
-assumed to work on GLES); when built it must keep the render thread independent of
-physics with immutable owned snapshots and preserve headless mode.
+Implemented in the intended order: (1) headless runtime, (2) numeric state panel, (3) a `Canvas`-based **landmark** view (`LandmarkCanvas`) drawing the profile's site positions and an approximate articulated chain. This is explicitly **not** an anatomical mesh renderer. A richer OpenGL ES 3 renderer driven by `mjv_updateScene` → `mjvScene` is a separate later milestone (MuJoCo's desktop `mjr_*` renderer is not assumed to work on GLES); when built it must keep the render thread independent of physics with immutable owned snapshots and preserve headless mode.
 
 ## Blockers
 
-See the final report / `docs/android_myohid_integration.md`. In short: this
-environment has **no Android NDK and no MuJoCo source** (only the Windows prebuilt
-MuJoCo and no CMake), so the native cross-compile, AAR assembly, and any device run
-could not be executed here. Everything is source-complete and the desktop build is
-untouched; the outstanding work is running the pinned toolchain on a machine with the
-NDK installed and an `arm64-v8a` device.
+The pinned Android NDK/CMake toolchain builds the AAR from MuJoCo source. Device-free JVM tests and native cross-compilation run on the host; instrumented smoke/benchmark coverage still requires an available arm64 device or emulator and must not be inferred from a successful host build.

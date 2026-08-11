@@ -14,6 +14,9 @@ add_library(biomech SHARED
     # projection kernel behind bio_fit_observations. MuJoCo-free, so it is also in
     # biomech_portable and has a standalone MuJoCo-free unit test.
     inverse/kinematic_fit.cpp
+    # Computed-muscle-control trajectory signal kernel (ABI minor 8): local-
+    # polynomial differentiation, sub-movement extraction, and tracking law.
+    inverse/cmc_trajectory.cpp
     state/state_extractor.cpp
     # Afferent (group-Ia spindle) model + its post-step mjData extractor. The pure-
     # math spindle.cpp is now compiled into the core lib (the runtime calls it via
@@ -53,6 +56,7 @@ add_library(biomech_portable STATIC
     afferent/spindle.cpp
     inverse/static_optimization.cpp
     inverse/kinematic_fit.cpp
+    inverse/cmc_trajectory.cpp
     replay/activation_recording.cpp
     render/interpolate.cpp
     runtime/output_profile.cpp)

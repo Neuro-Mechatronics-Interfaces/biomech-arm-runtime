@@ -30,7 +30,7 @@
 namespace biomech::runtime {
 
 class Runtime {
-public:
+  public:
     // Build from a validated BioConfig. On failure returns nullptr and sets
     // *out_status. On success the simulation thread is running unless the config
     // requested a paused start.
@@ -63,20 +63,27 @@ public:
     // runs on the Simulator's scratch mjData, never touching the live integration
     // state or the lock-free rings. Both return BIO_OK, BIO_ERR_INFEASIBLE (result
     // still written), or BIO_ERR_INVALID_ARGUMENT.
-    int inverse_activation(const double* qpos, uint32_t nq, const double* qvel,
-                           const double* qacc, uint32_t nv, double* out_activation, uint32_t nu);
+    int inverse_activation(const double* qpos, uint32_t nq, const double* qvel, const double* qacc,
+                           uint32_t nv, double* out_activation, uint32_t nu);
     int inverse_activation_for_joints(const uint32_t* joint_index, const double* value,
                                       uint32_t count, int normalized, double* out_activation,
                                       uint32_t nu);
 
     // Torque-target static optimization (ABI minor 5). Control-plane, same mutex /
     // scratch discipline as the inverse solves.
-    int solve_activation_for_generalized_force(const double* qpos, uint32_t nq,
-                                               const double* qfrc, uint32_t nv,
-                                               double* out_activation, uint32_t nu,
+    int solve_activation_for_generalized_force(const double* qpos, uint32_t nq, const double* qfrc,
+                                               uint32_t nv, double* out_activation, uint32_t nu,
                                                const double* activation_weights,
                                                const uint8_t* constrained_dofs);
     int bias_force(const double* qpos, uint32_t nq, double* out_qfrc, uint32_t nv);
+
+    // Buffered CMC trajectory analysis (ABI minor 8). Serialized with other
+    // control-plane operations; writes no live state and returns the generation
+    // against which the scratch replay was solved in diagnostics.
+    int solve_cmc_trajectory(const BioCmcTrajectoryInput* input, const BioCmcOptions* options,
+                             double* out_activation, uint32_t out_activation_len,
+                             double* out_tracking_residual, uint32_t out_tracking_residual_len,
+                             int64_t* out_frame_time_ns, BioCmcDiagnostics* diagnostics);
 
     // Render mesh geometry export (ABI minor 6). Resolved once from the immutable
     // mjModel and cached; all pointers in *out borrow storage owned by this handle
@@ -92,10 +99,10 @@ public:
                          BioFitCandidate** out_candidate, BioFitDiagnostics* out_diagnostics);
     int apply_fit_candidate(BioFitCandidate* candidate, uint32_t joint_limit_policy);
 
-private:
+  private:
     Runtime() = default;
     void sim_loop();
-    void publish_snapshot_locked(int64_t now_ns); // requires sim_mutex_ held
+    void publish_snapshot_locked(int64_t now_ns);  // requires sim_mutex_ held
 
     std::unique_ptr<sim::Model> model_;
     std::unique_ptr<transport::SpscActivationRing> ring_;
@@ -104,14 +111,15 @@ private:
     transport::Mailbox<state::StateSnapshot> mailbox_;
 
     sim::SimConfig sim_cfg_;
-    int64_t period_ns_ = 10'000'000; // activation interval (wall cadence)
+    int64_t period_ns_ = 10'000'000;  // activation interval (wall cadence)
     // Monotonic clock for deterministic lockstep stepping (bio_step_frame),
     // advanced by period_ns_ per frame so it never reads the OS wall clock.
     int64_t lockstep_clock_ns_ = 0;
     uint32_t channel_count_ = 0;
-    uint32_t spindle_count_ = 0; // fusimotor channel count (== spindle muscles)
-    uint64_t fusimotor_seq_ = 0; // monotonic tag for fusimotor ring pushes
-    // Model generation for external-kinematic-fit candidate freshness (ABI minor 7):
+    uint32_t spindle_count_ = 0;  // fusimotor channel count (== spindle muscles)
+    uint64_t fusimotor_seq_ = 0;  // monotonic tag for fusimotor ring pushes
+    // Model generation for external-kinematic-fit candidate freshness (ABI minor 7)
+    // and CMC solve provenance (ABI minor 8):
     // starts at 1 and increments on every reset / restore, so a candidate computed
     // against an older configuration is rejected as stale on apply.
     uint64_t model_generation_ = 1;
@@ -120,7 +128,7 @@ private:
     std::atomic<bool> running_{false};
     std::atomic<bool> paused_{false};
     std::atomic<bool> ever_published_{false};
-    std::mutex sim_mutex_; // serializes stepping / reset / (de)serialize (producer side)
+    std::mutex sim_mutex_;  // serializes stepping / reset / (de)serialize (producer side)
 
     // Consumer-side flag: has any snapshot ever been consumed by poll?
     bool have_consumed_ = false;
@@ -131,9 +139,9 @@ private:
     // call and cached. Entries borrow mjModel storage (immutable after compile).
     std::vector<BioMeshGeom> mesh_geoms_;
     bool mesh_geoms_built_ = false;
-    void build_mesh_geometry_locked(); // requires sim_mutex_ held
+    void build_mesh_geometry_locked();  // requires sim_mutex_ held
 };
 
-} // namespace biomech::runtime
+}  // namespace biomech::runtime
 
-#endif // BIOMECH_RUNTIME_RUNTIME_HPP
+#endif  // BIOMECH_RUNTIME_RUNTIME_HPP
