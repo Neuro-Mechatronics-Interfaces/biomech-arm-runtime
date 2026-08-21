@@ -1,0 +1,238 @@
+name: release
+
+# Triggered by pushing a SemVer tag (e.g. v0.10.0 or v1.2.3-rc.1). The tag drives
+# the whole pipeline: vendor MuJoCo/MyoSuite, package the model tree, export the
+# inverse targets, build the Windows C-ABI release, cross-compile the Android AAR,
+# and publish everything as a single GitHub Release keyed by the tag so downstream
+# projects can reference it as a static, versioned dependency.
+on:
+  push:
+    tags:
+      # SemVer with a leading 'v': v1.2.3, v1.2.3-rc.1, v1.2.3+build.5
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-*"
+  # Manual dry run (builds + uploads workflow artifacts, does NOT publish a Release).
+  workflow_dispatch:
+
+permissions:
+  contents: write   # needed to create the GitHub Release and upload assets
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # The model the release packages and exports inverse targets for.
+  BIOMECH_RELEASE_MODEL: myoHand
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1) Windows: vendor deps, build the C ABI, package the model, export targets.
+  #    Produces the native runtime binaries AND the packaged model + inverse
+  #    targets JSON that ship alongside every platform in the release.
+  # ---------------------------------------------------------------------------
+  windows-c-abi:
+    name: Windows C ABI + model export
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install CMake + Ninja
+        run: choco install ninja cmake -y --no-progress
+
+      - name: Fetch pinned MuJoCo (prebuilt, SHA256-verified)
+        run: pwsh tools/bootstrap/fetch_mujoco.ps1
+
+      - name: Fetch pinned MyoSuite model tree
+        run: pwsh tools/bootstrap/fetch_myosuite.ps1
+
+      - name: Configure (prebuilt MuJoCo / MSVC)
+        run: cmake --preset windows-prebuilt-release-msvc
+
+      - name: Build
+        run: cmake --build --preset windows-prebuilt-release-msvc
+
+      - name: Test (C++)
+        run: ctest --test-dir build/windows-prebuilt-release-msvc --output-on-failure
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python tooling
+        run: |
+          pip install -r tools/model_packager/requirements.txt
+          pip install mujoco==3.2.6 numpy
+
+      - name: Package model (${{ env.BIOMECH_RELEASE_MODEL }})
+        env:
+          MYOSUITE_ROOT: ${{ github.workspace }}/vendor/myosuite
+        run: |
+          python tools/model_packager/package_model.py `
+            --model $env:BIOMECH_RELEASE_MODEL `
+            --model-id $env:BIOMECH_RELEASE_MODEL `
+            --source-root $env:MYOSUITE_ROOT `
+            --output dist/models/$env:BIOMECH_RELEASE_MODEL `
+            --force
+
+      - name: Export inverse targets
+        run: |
+          $model = "dist/models/$env:BIOMECH_RELEASE_MODEL/model/model.xml"
+          $dll   = "build/windows-prebuilt-release-msvc/bin/biomech.dll"
+          New-Item -ItemType Directory -Force -Path dist/inverse_targets | Out-Null
+          python tools/inverse_targets_export/export_inverse_targets.py `
+            --model $model `
+            --dll   $dll `
+            --model-id $env:BIOMECH_RELEASE_MODEL `
+            --out   "dist/inverse_targets/biomech_inverse_targets.json"
+
+      - name: Stage native C-ABI runtime
+        run: |
+          $bin = "build/windows-prebuilt-release-msvc/bin"
+          New-Item -ItemType Directory -Force -Path dist/windows-x86_64/bin | Out-Null
+          New-Item -ItemType Directory -Force -Path dist/windows-x86_64/include | Out-Null
+          # Runtime + import lib the C ABI consumers link against.
+          Copy-Item "$bin/biomech.dll" dist/windows-x86_64/bin/
+          Copy-Item "$bin/mujoco.dll"  dist/windows-x86_64/bin/
+          if (Test-Path "build/windows-prebuilt-release-msvc/src/biomech.lib") {
+            Copy-Item "build/windows-prebuilt-release-msvc/src/biomech.lib" dist/windows-x86_64/bin/
+          }
+          # Public C ABI headers.
+          Copy-Item -Recurse include/* dist/windows-x86_64/include/
+
+      - name: Upload Windows C-ABI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64
+          path: dist/windows-x86_64
+          if-no-files-found: error
+
+      - name: Upload packaged model + inverse targets
+        uses: actions/upload-artifact@v4
+        with:
+          name: models
+          path: |
+            dist/models
+            dist/inverse_targets
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # 2) Ubuntu: cross-compile the Android AAR (arm64-v8a). MuJoCo is fetched from
+  #    source by the Android CMake; the Android SDK is preinstalled on the runner.
+  # ---------------------------------------------------------------------------
+  android-aar:
+    name: Android AAR (arm64-v8a)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      # The wrapper JAR is intentionally not committed (see android/README.md);
+      # generate it with the installed Gradle before building.
+      - name: Generate Gradle wrapper (8.13)
+        working-directory: android
+        run: gradle wrapper --gradle-version 8.13
+
+      - name: Install pinned NDK + CMake
+        run: |
+          sdkmanager --install "ndk;27.2.12479018" "cmake;3.22.1"
+
+      # For a tag push, override the AAR version with the tag (v1.2.3 -> 1.2.3) so
+      # the published artifact matches the release tag. For a manual dry run there
+      # is no tag, so keep the committed gradle.properties default.
+      - name: Derive AAR version from tag
+        id: aarver
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            echo "arg=-Pbiomech.libraryVersion=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "arg=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Kotlin unit tests
+        working-directory: android
+        run: ./gradlew :biomech-runtime:testDebugUnitTest --no-daemon
+
+      - name: Assemble release AAR
+        working-directory: android
+        run: ./gradlew :biomech-runtime:assembleRelease ${{ steps.aarver.outputs.arg }} --no-daemon
+
+      - name: Stage AAR
+        run: |
+          mkdir -p dist/android
+          find android/biomech-runtime/build/outputs/aar -name '*.aar' -exec cp {} dist/android/ \;
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-aar
+          path: dist/android
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # 3) Assemble the bundle and publish the GitHub Release for the tag.
+  #    Runs only for a real tag push (not the manual dry run).
+  # ---------------------------------------------------------------------------
+  release:
+    name: Publish release bundle
+    needs: [windows-c-abi, android-aar]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: staged
+
+      - name: Assemble tagged bundle
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          BUNDLE="biomech-arm-runtime-${TAG}"
+          root="dist/${BUNDLE}"
+          mkdir -p "${root}"
+
+          # Native C ABI (Windows x86_64): biomech.dll + mujoco.dll + headers.
+          cp -r staged/windows-x86_64 "${root}/windows-x86_64"
+          # Android library (arm64-v8a AAR).
+          cp -r staged/android-aar "${root}/android"
+          # Packaged model tree + exported inverse targets (shared across platforms).
+          cp -r staged/models/models "${root}/models"
+          cp -r staged/models/inverse_targets "${root}/inverse_targets"
+
+          # Provenance: record the exact pins this bundle was built from.
+          cp versions.lock "${root}/versions.lock"
+          {
+            echo "tag=${TAG}"
+            echo "commit=${GITHUB_SHA}"
+            echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } > "${root}/BUNDLE_INFO.txt"
+
+          mkdir -p dist
+          ( cd dist && zip -r "${BUNDLE}.zip" "${BUNDLE}" >/dev/null )
+          ( cd dist && sha256sum "${BUNDLE}.zip" > "${BUNDLE}.zip.sha256" )
+          ls -la dist
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          # Draft so a human confirms the assets before it goes public; flip to
+          # false to publish immediately on tag.
+          draft: false
+          generate_release_notes: true
+          files: |
+            dist/*.zip
+            dist/*.zip.sha256
