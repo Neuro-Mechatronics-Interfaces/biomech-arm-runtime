@@ -146,6 +146,13 @@ class Simulator {
     int fit_observations(const BioObservationBatch& batch, const BioFitOptions& opts,
                          FitResult& out);
 
+    // Scratch pose evaluation (ABI minor 10). Copies qpos into a dedicated
+    // mjData, runs forward kinematics, and copies world site/body poses without
+    // touching the live integration data.
+    int evaluate_pose(const double* qpos, uint32_t nq, double* out_site_pose,
+                      uint32_t site_pose_count, double* out_body_pose,
+                      uint32_t body_pose_count);
+
     // Buffered computed-muscle-control solve (ABI minor 8). Uses cmc_d_, a dedicated
     // scratch mjData distinct from live/inverse/fit state. Called under sim_mutex_.
     int solve_cmc_trajectory(const BioCmcTrajectoryInput& input, const BioCmcOptions& options,
@@ -194,6 +201,7 @@ class Simulator {
     mjData* d_ = nullptr;
     mjData* inv_d_ = nullptr;  // scratch for inverse activation (ABI minor 4), lazy
     mjData* fit_d_ = nullptr;  // scratch for external kinematic fit (ABI minor 7), lazy
+    mjData* pose_d_ = nullptr; // scratch for arbitrary pose evaluation (ABI minor 10), lazy
     mjData* cmc_d_ = nullptr;  // scratch for CMC activation trajectory (ABI minor 8), lazy
 
     // --- External kinematic fit staging (ABI minor 7). staged_fit_qpos_ is written

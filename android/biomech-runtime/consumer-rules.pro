@@ -26,6 +26,7 @@
 -keep public class com.biomech.runtime.FitOptions { *; }
 -keep public class com.biomech.runtime.KinematicObservation { *; }
 -keep public class com.biomech.runtime.CameraMetadata { *; }
+-keep public class com.biomech.runtime.CameraReferencePose { *; }
 # CMC activation-trajectory value types (ABI minor 8).
 -keep public class com.biomech.runtime.CmcTrajectoryInput { *; }
 -keep public class com.biomech.runtime.CmcOptions { *; }

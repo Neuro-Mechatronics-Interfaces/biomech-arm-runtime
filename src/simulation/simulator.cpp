@@ -62,6 +62,7 @@ Simulator::~Simulator() {
     if (inv_d_) mj_deleteData(inv_d_);  // scratch for inverse activation (ABI minor 4)
     if (fit_d_) mj_deleteData(fit_d_);  // scratch for external kinematic fit (ABI minor 7)
     if (cmc_d_) mj_deleteData(cmc_d_);  // scratch for CMC trajectory solve (ABI minor 8)
+    if (pose_d_) mj_deleteData(pose_d_); // scratch for arbitrary pose evaluation (ABI minor 10)
 }
 
 void Simulator::reset(int keyframe_index, bool clear_counters) {
@@ -930,6 +931,56 @@ int Simulator::fit_observations(const BioObservationBatch& batch, const BioFitOp
     out.residual_rms_before = first_rms;
     out.residual_rms_after = after_rms;
     out.max_abs_dq = max_abs_dq;
+    return BIO_OK;
+}
+
+int Simulator::evaluate_pose(const double* qpos, uint32_t nq, double* out_site_pose,
+                             uint32_t site_pose_count, double* out_body_pose,
+                             uint32_t body_pose_count) {
+    mjModel* m = model_.handle();
+    const uint32_t expected_nq = static_cast<uint32_t>(m->nq);
+    const uint32_t expected_sites = static_cast<uint32_t>(m->nsite) * 7u;
+    const uint32_t expected_bodies = static_cast<uint32_t>(m->nbody) * 7u;
+    if (!qpos || nq != expected_nq || site_pose_count != expected_sites ||
+        body_pose_count != expected_bodies || (expected_sites > 0 && !out_site_pose) ||
+        (expected_bodies > 0 && !out_body_pose))
+        return BIO_ERR_INVALID_ARGUMENT;
+    if (!all_finite(qpos, expected_nq)) return BIO_ERR_INVALID_ARGUMENT;
+
+    if (!pose_d_) pose_d_ = mj_makeData(m);
+    if (!pose_d_) return BIO_ERR_INTERNAL;
+    mj_resetData(m, pose_d_);
+    std::memcpy(pose_d_->qpos, qpos, sizeof(double) * expected_nq);
+    // Mocap bodies are part of the scene, not qpos. Mirror their current live
+    // placement so candidate poses use the same external scene as the fit.
+    if (m->nmocap > 0) {
+        std::memcpy(pose_d_->mocap_pos, d_->mocap_pos, sizeof(double) * m->nmocap * 3);
+        std::memcpy(pose_d_->mocap_quat, d_->mocap_quat, sizeof(double) * m->nmocap * 4);
+    }
+    mj_forward(m, pose_d_);
+    if (!all_finite(pose_d_->xpos, static_cast<size_t>(m->nbody) * 3) ||
+        !all_finite(pose_d_->xquat, static_cast<size_t>(m->nbody) * 4) ||
+        !all_finite(pose_d_->site_xpos, static_cast<size_t>(m->nsite) * 3) ||
+        !all_finite(pose_d_->site_xmat, static_cast<size_t>(m->nsite) * 9))
+        return BIO_ERR_NUMERICAL;
+
+    for (int b = 0; b < m->nbody; ++b) {
+        double* dst = out_body_pose + static_cast<size_t>(b) * 7;
+        dst[0] = pose_d_->xpos[3 * b + 0];
+        dst[1] = pose_d_->xpos[3 * b + 1];
+        dst[2] = pose_d_->xpos[3 * b + 2];
+        dst[3] = pose_d_->xquat[4 * b + 0];
+        dst[4] = pose_d_->xquat[4 * b + 1];
+        dst[5] = pose_d_->xquat[4 * b + 2];
+        dst[6] = pose_d_->xquat[4 * b + 3];
+    }
+    for (int s = 0; s < m->nsite; ++s) {
+        double* dst = out_site_pose + static_cast<size_t>(s) * 7;
+        dst[0] = pose_d_->site_xpos[3 * s + 0];
+        dst[1] = pose_d_->site_xpos[3 * s + 1];
+        dst[2] = pose_d_->site_xpos[3 * s + 2];
+        mju_mat2Quat(dst + 3, &pose_d_->site_xmat[9 * s]);
+    }
     return BIO_OK;
 }
 

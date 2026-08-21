@@ -163,6 +163,17 @@ rt.fitObservations(ObservationSpace.WORLD_3D, captureNs, obs).use { cand ->
   `Codes.INFEASIBLE` (`REJECT` and the fit hit a joint limit), or
   `Codes.INVALID_ARGUMENT`. `FitCandidate` is `AutoCloseable`.
 
+## Scratch pose evaluation (ABI minor 10)
+
+`BiomechRuntime.evaluatePose(qpos, profile)` evaluates an arbitrary generalized
+position on dedicated native scratch data and returns an owned
+`CameraReferencePose` containing copied `qpos`, `bodyPose`, and profile-filtered
+`sitePose` arrays. Each pose entry is position plus a WXYZ quaternion in the
+MuJoCo world frame. The call is serialized with other control-plane operations,
+copies the current live mocap scene placement, and never stages a fit candidate,
+changes the live qpos, or touches activation/state rings. The returned arrays
+remain valid independently of later evaluations and poll calls.
+
 ## CMC activation trajectory (ABI minor 8)
 
 `CmcTrajectoryInput` contains flattened qpos rows, nanosecond timestamps, optional qvel/qacc rows, and optional `SubMovement` partitions. `CmcOptions` selects `SegmentationMode.NONE`, `CALLER`, or `RUNTIME`, local-polynomial differentiation, tracking gains, static-optimization weights/DOFs, an optional simultaneous co-contraction prior, and scratch activation substeps.

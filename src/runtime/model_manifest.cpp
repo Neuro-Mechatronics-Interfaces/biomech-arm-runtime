@@ -443,6 +443,16 @@ std::string build_model_manifest_json(const mjModel* m, const ModelManifestOptio
          "\"apply_multiplicity\": \"latest_wins\"\n"
       << "  },\n";
 
+    // Scratch pose evaluation capability (ABI minor 10). This is the read-only
+    // companion to kinematic_fit: callers can render a proposed qpos without
+    // staging it into the live simulation.
+    j << "  \"scratch_pose_evaluator\": {\n"
+      << "    \"entry_point\": \"bio_evaluate_pose\",\n"
+      << "    \"input\": \"arbitrary_qpos\",\n"
+      << "    \"output\": \"site_pose_body_pose_world\",\n"
+      << "    \"mutates_live_state\": false\n"
+      << "  },\n";
+
     // Buffered computed-muscle-control capability (ABI minor 8, schema 4).
     j << "  \"cmc_activation_trajectory\": {\n"
       << "    \"entry_point\": \"bio_solve_cmc_trajectory\",\n"

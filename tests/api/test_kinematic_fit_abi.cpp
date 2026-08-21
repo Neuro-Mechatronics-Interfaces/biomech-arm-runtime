@@ -84,7 +84,7 @@ int main(int argc, char** argv) {
     }
 
     const uint32_t minor = (bio_abi_version() >> 8) & 0xFF;
-    check(minor >= 7, "ABI minor >= 7 (kinematic fit)");
+    check(minor >= 10, "ABI minor >= 10 (scratch pose evaluator)");
 
     BioConfig cfg = make_cfg(argv[1]);
     int status = BIO_OK;
@@ -101,7 +101,8 @@ int main(int argc, char** argv) {
     if (msz) manifest.resize(msz - 1);
     const long nq = manifest_count(manifest, "nq");
     const long nsite = manifest_count(manifest, "nsite");
-    check(nq > 0 && nsite > 0, "manifest counts sane (nq, nsite)");
+    const long nbody = manifest_count(manifest, "nbody");
+    check(nq > 0 && nsite > 0 && nbody > 0, "manifest counts sane (nq, nsite, nbody)");
     check(manifest.find("\"kinematic_fit\"") != std::string::npos,
           "manifest advertises kinematic_fit");
     check(manifest.find("\"schema_version\": 4") != std::string::npos, "manifest schema_version 4");
@@ -212,6 +213,39 @@ int main(int argc, char** argv) {
     const double cand_delta = inf_norm_diff(cand_qpos, base_qpos);
     check(cand_delta > 1e-9, "candidate qpos differs from base");
     check(std::fabs(diag.max_abs_dq - cand_delta) < 1e-9, "max_abs_dq matches candidate delta");
+
+    // --- arbitrary candidate pose evaluation is scratch-only -------------------
+    std::vector<double> reference_site(static_cast<size_t>(7 * nsite), 0.0);
+    std::vector<double> reference_body(static_cast<size_t>(7 * nbody), 0.0);
+    check(bio_evaluate_pose(h, cand_qpos.data(), static_cast<uint32_t>(nq),
+                            reference_site.data(), static_cast<uint32_t>(reference_site.size()),
+                            reference_body.data(), static_cast<uint32_t>(reference_body.size())) ==
+              BIO_OK,
+          "evaluate candidate pose ok");
+    bool reference_finite = true;
+    for (double v : reference_site) reference_finite = reference_finite && std::isfinite(v);
+    for (double v : reference_body) reference_finite = reference_finite && std::isfinite(v);
+    check(reference_finite, "candidate pose arrays finite");
+    const std::vector<double> candidate_reference_site = reference_site;
+    const std::vector<double> candidate_reference_body = reference_body;
+    check(bio_evaluate_pose(h, base_qpos.data(), static_cast<uint32_t>(nq),
+                            reference_site.data(), static_cast<uint32_t>(reference_site.size()),
+                            reference_body.data(), static_cast<uint32_t>(reference_body.size())) ==
+              BIO_OK,
+          "evaluate base pose ok");
+    check(inf_norm_diff(candidate_reference_site, reference_site) > 1e-9,
+          "candidate site pose differs from base pose");
+    check(inf_norm_diff(candidate_reference_body, reference_body) > 1e-9,
+          "candidate body pose differs from base pose");
+    std::vector<double> scratch_live_qpos;
+    check(poll_qpos(h, scratch_live_qpos) == BIO_OK &&
+              inf_norm_diff(scratch_live_qpos, base_qpos) == 0.0,
+          "scratch pose evaluation did not mutate live qpos");
+    check(bio_evaluate_pose(h, cand_qpos.data(), static_cast<uint32_t>(nq),
+                            reference_site.data(), static_cast<uint32_t>(reference_site.size()) - 1,
+                            reference_body.data(), static_cast<uint32_t>(reference_body.size())) ==
+              BIO_ERR_INVALID_ARGUMENT,
+          "scratch pose rejects wrong output size");
 
     // --- fit did NOT mutate live state ----------------------------------------
     std::vector<double> after_fit_qpos;

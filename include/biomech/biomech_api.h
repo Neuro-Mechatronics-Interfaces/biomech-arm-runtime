@@ -46,7 +46,7 @@ extern "C" {
  * Versioning
  * -------------------------------------------------------------------------- */
 #define BIOMECH_ABI_VERSION_MAJOR 0
-#define BIOMECH_ABI_VERSION_MINOR 9
+#define BIOMECH_ABI_VERSION_MINOR 10
 #define BIOMECH_ABI_VERSION_PATCH 0
 
 /* Returns the ABI version the loaded library was built with, packed as
@@ -885,6 +885,21 @@ BIOMECH_API int bio_apply_fit_candidate(BioHandle* h, BioFitCandidate* candidate
  * was successfully applied has already had its qpos copied into the runtime, so it
  * may be destroyed immediately after bio_apply_fit_candidate returns BIO_OK. */
 BIOMECH_API void bio_fit_candidate_destroy(BioFitCandidate* candidate);
+
+/* --------------------------------------------------------------------------
+ * Scratch pose evaluation (ABI minor 10).
+ *
+ * Evaluate an arbitrary generalized position on a dedicated scratch mjData and
+ * copy its world-frame site/body poses into caller-owned arrays. This is a pure
+ * control-plane operation: it never changes the live integration state, rings,
+ * or pending fit stages. Both output arrays are dense and use the same layouts
+ * as BioStateFrame.site_pose/body_pose (7 values per entry, position followed by
+ * a (w,x,y,z) quaternion). The counts must exactly match the model's nsite/nbody
+ * dimensions; use bio_get_manifest to discover them.
+ * -------------------------------------------------------------------------- */
+BIOMECH_API int bio_evaluate_pose(BioHandle* h, const double* qpos, uint32_t nq,
+                                  double* out_site_pose, uint32_t site_pose_count,
+                                  double* out_body_pose, uint32_t body_pose_count);
 
 /* --------------------------------------------------------------------------
  * Computed-muscle-control activation trajectory (ABI minor 8).

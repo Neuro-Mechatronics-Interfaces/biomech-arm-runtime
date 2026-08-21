@@ -103,6 +103,12 @@ class Runtime {
                          BioFitCandidate** out_candidate, BioFitDiagnostics* out_diagnostics);
     int apply_fit_candidate(BioFitCandidate* candidate, uint32_t joint_limit_policy);
 
+    // Scratch pose evaluation (ABI minor 10). The output arrays are caller-owned
+    // and contain the full model site/body pose blocks.
+    int evaluate_pose(const double* qpos, uint32_t nq, double* out_site_pose,
+                      uint32_t site_pose_count, double* out_body_pose,
+                      uint32_t body_pose_count);
+
   private:
     Runtime() = default;
     void sim_loop();

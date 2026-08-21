@@ -70,8 +70,9 @@ MuscleVizModelData build_muscle_viz_geometry(const mjModel* m);
 // Serialize the model manifest (schema_version 4) as UTF-8 JSON. Includes counts,
 // activation channels with muscle/activation-state detection, joints, tendons,
 // sensors, sites, bodies, scene primitives, the afferent block, the external
-// kinematic-fit descriptor (schema 3, ABI minor 7), the CMC activation-trajectory
-// descriptor (schema 4, ABI minor 8), and the state-field dictionary. Index-to-name
+// kinematic-fit descriptor (schema 3, ABI minor 7), the scratch pose evaluator
+// descriptor (ABI minor 10), the CMC activation-trajectory descriptor (schema 4,
+// ABI minor 8), and the state-field dictionary. Index-to-name
 // mappings are stable and dense (MuJoCo id order).
 std::string build_model_manifest_json(const mjModel* m, const ModelManifestOptions& opt);
 

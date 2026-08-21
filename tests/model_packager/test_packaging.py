@@ -3,6 +3,7 @@
 These require the built model_probe (require_probe skips otherwise).
 """
 import json
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -123,6 +124,9 @@ def test_manifest_index_name_consistency(fixtures, tmp_path, require_probe):
     dep = _load_json(out / "manifest" / "dependency_manifest.json")
     assert dep["file_count"] == len(dep["files"])
     assert all(len(f["sha256"]) == 64 for f in dep["files"])
+    for record in dep["files"]:
+        packaged = out / record["packaged_path"]
+        assert hashlib.sha256(packaged.read_bytes()).hexdigest() == record["sha256"]
 
 
 def test_emit_mjb_roundtrip(fixtures, tmp_path, require_probe):

@@ -76,6 +76,7 @@ struct AndroidRuntime {
     std::vector<OutputProfileSpec> profile_specs;
     std::map<std::string, ResolvedProfile> resolved;  // cache by profile name
     uint32_t nsite = 0;
+    uint32_t nbody = 0;
 
     // Render mesh geometry (ABI minor 6), resolved once and cached. The geoms
     // pointer borrows handle-owned storage valid until bio_destroy.
@@ -95,6 +96,9 @@ struct AndroidRuntime {
     std::vector<float> exc_scratch;
     std::vector<uint8_t> val_scratch;
     std::vector<double> site_scratch;
+    std::vector<double> pose_qpos_scratch;
+    std::vector<double> pose_site_scratch;
+    std::vector<double> pose_body_scratch;
     std::vector<float> fusi_scratch;  // fusimotor gamma (own buffer, no aliasing)
 };
 
@@ -256,6 +260,7 @@ JNIEXPORT jlong JNICALL Java_com_biomech_runtime_NativeBridge_create(
     rt->site_k = biomech::runtime::site_name_to_k(man);
     rt->body_id = biomech::runtime::body_name_to_id(man);
     rt->nsite = static_cast<uint32_t>(rt->site_k.size());
+    rt->nbody = static_cast<uint32_t>(rt->body_id.size());
 
     // Output-profile specs come from the PACKAGE manifest (Kotlin passes it); the
     // runtime manifest has none. Missing => resolveProfile() falls back to all sites.
@@ -407,6 +412,40 @@ JNIEXPORT jint JNICALL Java_com_biomech_runtime_NativeBridge_pollInto(
 
     jsize hcap = env->GetArrayLength(header);
     env->SetLongArrayRegion(header, 0, hcap < H_COUNT ? hcap : H_COUNT, hbuf);
+    return BIO_OK;
+}
+
+// -------- scratch pose evaluation (ABI minor 10) ---------------------------
+JNIEXPORT jint JNICALL Java_com_biomech_runtime_NativeBridge_evaluatePose(
+    JNIEnv* env, jobject, jlong handle, jdoubleArray qpos, jstring profile,
+    jdoubleArray sitePose, jdoubleArray bodyPose, jintArray outSiteCount) {
+    AndroidRuntime* rt = asRt(handle);
+    if (!rt || !qpos || !sitePose || !bodyPose || !outSiteCount) return BIO_ERR_INVALID_ARGUMENT;
+
+    const jsize nq = env->GetArrayLength(qpos);
+    rt->pose_qpos_scratch.resize(static_cast<size_t>(nq));
+    if (nq > 0)
+        env->GetDoubleArrayRegion(qpos, 0, nq, rt->pose_qpos_scratch.data());
+    rt->pose_site_scratch.resize(static_cast<size_t>(rt->nsite) * 7u);
+    rt->pose_body_scratch.resize(static_cast<size_t>(rt->nbody) * 7u);
+
+    const int status = bio_evaluate_pose(
+        rt->h, rt->pose_qpos_scratch.data(), static_cast<uint32_t>(nq),
+        rt->pose_site_scratch.data(), static_cast<uint32_t>(rt->pose_site_scratch.size()),
+        rt->pose_body_scratch.data(), static_cast<uint32_t>(rt->pose_body_scratch.size()));
+    if (status != BIO_OK) return status;
+
+    const ResolvedProfile& p = resolveProfile(rt, jstr(env, profile));
+    biomech::runtime::copy_profile_site_poses(
+        p, rt->pose_site_scratch.data(), static_cast<uint32_t>(rt->pose_site_scratch.size()),
+        rt->site_scratch);
+    setDoubles(env, sitePose, rt->site_scratch.data(),
+               static_cast<uint32_t>(rt->site_scratch.size()));
+    setDoubles(env, bodyPose, rt->pose_body_scratch.data(),
+               static_cast<uint32_t>(rt->pose_body_scratch.size()));
+    const jint count = static_cast<jint>(rt->site_scratch.size());
+    const jsize countCap = env->GetArrayLength(outSiteCount);
+    if (countCap > 0) env->SetIntArrayRegion(outSiteCount, 0, 1, &count);
     return BIO_OK;
 }
 

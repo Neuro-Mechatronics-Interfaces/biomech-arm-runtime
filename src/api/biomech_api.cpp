@@ -267,6 +267,20 @@ BIOMECH_API void bio_fit_candidate_destroy(BioFitCandidate* candidate) {
     delete candidate;  // safe with NULL
 }
 
+// --- Scratch pose evaluation (ABI minor 10) -------------------------------
+
+BIOMECH_API int bio_evaluate_pose(BioHandle* h, const double* qpos, uint32_t nq,
+                                  double* out_site_pose, uint32_t site_pose_count,
+                                  double* out_body_pose, uint32_t body_pose_count) {
+    if (!h || !qpos) return BIO_ERR_INVALID_ARGUMENT;
+    try {
+        return h->rt->evaluate_pose(qpos, nq, out_site_pose, site_pose_count, out_body_pose,
+                                    body_pose_count);
+    } catch (...) {
+        return BIO_ERR_INTERNAL;
+    }
+}
+
 BIOMECH_API void bio_destroy(BioHandle* h) {
     delete h;  // ~Runtime stops and joins the sim thread
 }

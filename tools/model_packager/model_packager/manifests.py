@@ -40,8 +40,12 @@ def _role_of(node_role: str) -> str:
 
 
 def build_file_records(graph: Graph, package_root: Path) -> list[dict]:
-    """One record per packaged file, hashed at its SOURCE (identical bytes are
-    copied). Deterministic order by packaged path."""
+    """One record per packaged file, hashed from its final staged bytes.
+
+    XML files are path-rewritten and serialized during packaging, so their
+    source bytes are not necessarily identical to the bytes shipped to clients.
+    Deterministic order by packaged path.
+    """
     records = []
     for node in graph.sorted_nodes():
         refs = [{"xml": Path(x).name, "kind": k} for (x, k) in node.referenced_by]
@@ -49,7 +53,7 @@ def build_file_records(graph: Graph, package_root: Path) -> list[dict]:
             "packaged_path": f"model/{node.packaged_rel}",
             "source_path": str(node.abs),
             "source_name": node.abs.name,
-            "sha256": sha256_file(node.abs),
+            "sha256": sha256_file(package_root / node.packaged_rel),
             "role": _role_of(node.role),
             "referenced_by": refs,
         })

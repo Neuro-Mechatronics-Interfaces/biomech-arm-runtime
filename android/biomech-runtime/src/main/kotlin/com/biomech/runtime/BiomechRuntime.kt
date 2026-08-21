@@ -535,6 +535,30 @@ class BiomechRuntime : AutoCloseable {
         candidate.diagnostics
     }
 
+    /**
+     * Evaluate world body/site poses for an arbitrary qpos candidate without
+     * staging it or changing the live simulation. The returned arrays are owned
+     * by the immutable [CameraReferencePose] and are safe to retain for camera
+     * rendering while later candidates are evaluated.
+     */
+    @JvmOverloads
+    fun evaluatePose(
+        qpos: DoubleArray,
+        profile: String = ManifestParser.DEFAULT_PROFILE,
+    ): CameraReferencePose = lock.write {
+        if (closed || handle == 0L) throw closedException()
+        require(qpos.size == modelInfo.nq) { "qpos length ${qpos.size} != nq ${modelInfo.nq}" }
+        val sitePose = DoubleArray(modelInfo.nsite * 7)
+        val bodyPose = DoubleArray(modelInfo.nbody * 7)
+        val writtenSiteCount = IntArray(1)
+        val status = NativeBridge.evaluatePose(
+            handle, qpos, profile, sitePose, bodyPose, writtenSiteCount,
+        )
+        if (status != 0) throw BiomechException(status, "bio_evaluate_pose")
+        val siteCount = writtenSiteCount[0].coerceIn(0, sitePose.size)
+        CameraReferencePose(qpos, bodyPose, sitePose.copyOf(siteCount))
+    }
+
     private fun decodeDiagnostics(l: LongArray, d: DoubleArray) = FitDiagnostics(
         space = if (l[0].toInt() == ObservationSpace.IMAGE_2D.nativeValue) ObservationSpace.IMAGE_2D
             else ObservationSpace.WORLD_3D,

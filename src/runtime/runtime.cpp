@@ -689,4 +689,12 @@ int Runtime::apply_fit_candidate(BioFitCandidate* candidate, uint32_t joint_limi
     return BIO_OK;
 }
 
+int Runtime::evaluate_pose(const double* qpos, uint32_t nq, double* out_site_pose,
+                           uint32_t site_pose_count, double* out_body_pose,
+                           uint32_t body_pose_count) {
+    std::lock_guard<std::mutex> lk(sim_mutex_);
+    return sim_->evaluate_pose(qpos, nq, out_site_pose, site_pose_count, out_body_pose,
+                               body_pose_count);
+}
+
 }  // namespace biomech::runtime

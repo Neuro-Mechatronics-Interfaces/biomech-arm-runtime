@@ -61,6 +61,18 @@ internal object NativeBridge {
         bodyPose: DoubleArray,
     ): Int
 
+    // Scratch pose evaluation (ABI minor 10). qpos is copied into dedicated
+    // native scratch data; sitePose is filtered to profile and outSiteCount[0]
+    // reports the number of values written. bodyPose is always 7*nbody.
+    external fun evaluatePose(
+        handle: Long,
+        qpos: DoubleArray,
+        profile: String,
+        sitePose: DoubleArray,
+        bodyPose: DoubleArray,
+        outSiteCount: IntArray,
+    ): Int
+
     // Render mesh geometry (ABI minor 6), resolved once at load. meshGeomInfo fills
     // meta=[bodyIndex, vertexCount, triangleCount] and xform=[pos x3, quatWxyz x4];
     // meshGeomData fills vertices (3*vertexCount) and indices (3*triangleCount).
