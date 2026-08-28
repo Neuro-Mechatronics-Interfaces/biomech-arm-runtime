@@ -52,5 +52,6 @@ build\windows-prebuilt-release-msvc\bin\biomech_urdf_exporter.exe `
 - Compiled MuJoCo meshes are written as local OBJ assets, avoiding dependence on the original MJCF asset paths. Capsules become a cylinder plus two endpoint spheres. Ellipsoid collision geoms become deterministic triangulated mesh approximations because URDF has no ellipsoid primitive.
 - Unsupported collision geometry and free/ball joints are hard errors. For example, the configured dynamic `prop_ball` in the current `myoArm` package uses a free joint and is rejected rather than exported incompletely.
 - World-body scene geometry is intentionally omitted from the robot tree. Muscle actuators, activation dynamics, tendons, wrapping, sites, sensors, equality constraints, solver settings, and MuJoCo actuator force semantics are listed in `report.json` rather than encoded as URDF.
+- `report.json` records compiled-model rigid-body mass/principal-inertia values, exported joint ranges, and source mesh vertex/face counts. The MATLAB native-parity regression consumes these fields as the generated package's machine-readable rigid-body baseline.
 
 For MATLAB import and the host-native C-ABI adapter, see [`matlab/README.md`](matlab/README.md). 

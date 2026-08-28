@@ -74,6 +74,24 @@ robot = test_urdf_import('build/urdf_export_myoHand/myoHand.urdf');
 
 `importrobot` and `rigidBodyTree` require Robotics System Toolbox. The URDF is the rigid-body approximation; the MEX gateway is the path to the native MuJoCo muscle runtime. They can be used together, but the URDF does not replace the MuJoCo model.
 
+## myoHand native-parity regression
+
+`test_urdf_native_parity.m` imports the checked-in myoHand URDF with its local
+mesh path, validates the report name maps and rigid-body metadata, and compares
+neutral plus 25% and 75% bounded joint postures with `bio_evaluate_pose` through
+the MEX worker. It validates only rigid-body transforms, masses, principal
+inertias, position limits, and compiled mesh vertex/face counts. The report's
+listed muscles, tendons, wrapping, contacts, actuator limits, and solver
+settings remain intentional MuJoCo-only approximations.
+
+```matlab
+results = runtests('tools/urdf_exporter/matlab/test_urdf_native_parity.m');
+assertSuccess(results)
+```
+
+Set `BIOMECH_URDF_PARITY_REPORT` to preserve the compact JSON result at a CI
+artifact path; otherwise the test writes it under MATLAB's temporary directory.
+
 For packaged inputs, the gateway resolves the complete package manifest next to the model; this avoids coupling MATLAB to older desktop runtime builds whose ABI manifest response may be truncated. Simulation state still comes from the native worker through the C ABI.
 
 ## Control-plane validation
