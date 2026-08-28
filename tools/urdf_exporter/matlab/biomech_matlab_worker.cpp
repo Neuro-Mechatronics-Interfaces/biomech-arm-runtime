@@ -269,8 +269,20 @@ int main() {
                 const auto it = handles.find(id);
                 if (it == handles.end()) { write_response(BIO_ERR_INVALID_ARGUMENT, {}); continue; }
                 if (!supports(it->second, CapabilityInverseActivation)) { write_response(kStatusUnsupportedAbi, {}); continue; }
+                // qvel/qacc are optional, but their absence does not change the
+                // model's velocity dimension.  The C ABI always requires nv to
+                // equal the model nv; passing qvel_count here made static solves
+                // pass nv=0 and fail with BIO_ERR_INVALID_ARGUMENT.
+                if ((qvel_count != 0 && qvel_count != it->second.info.nv) ||
+                    (qacc_count != 0 && qacc_count != it->second.info.nv)) {
+                    write_response(BIO_ERR_INVALID_ARGUMENT, {});
+                    continue;
+                }
                 std::vector<double> activation(static_cast<size_t>(it->second.info.nu));
-                const int status = bio_inverse_activation(it->second.handle, qpos.data(), nq, qvel.empty() ? nullptr : qvel.data(), qacc.empty() ? nullptr : qacc.data(), qvel_count, activation.data(), static_cast<uint32_t>(activation.size()));
+                const int status = bio_inverse_activation(
+                    it->second.handle, qpos.data(), nq, qvel.empty() ? nullptr : qvel.data(),
+                    qacc.empty() ? nullptr : qacc.data(), static_cast<uint32_t>(it->second.info.nv),
+                    activation.data(), static_cast<uint32_t>(activation.size()));
                 append(response, static_cast<uint32_t>(activation.size())); append_array(response, activation); write_response(status, response);
             } else if (op == Op::InverseActivationForJoints) {
                 const uint64_t id = read<uint64_t>(payload, at); const uint8_t normalized = read<uint8_t>(payload, at); const uint32_t count = read<uint32_t>(payload, at);
