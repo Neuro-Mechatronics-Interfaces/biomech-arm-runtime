@@ -21,6 +21,7 @@ __pycache__/
 .venv/
 .venv_ci/
 /tools/**/*.egg-info/
+/tools/urdf_exporter/matlab/*.mex*
 
 # Keep model_packager fixture assets available for CI despite the general
 # '*.obj' build-artifact ignore rule.

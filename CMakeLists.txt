@@ -61,6 +61,7 @@ add_subdirectory(src)
 # Native model-packager validator (tools/model_probe). Built with the runtime so
 # the packaging pipeline can validate against the exact pinned MuJoCo.
 add_subdirectory(tools/model_probe)
+add_subdirectory(tools/urdf_exporter)
 
 if(BIOMECH_BUILD_APPS)
     add_subdirectory(apps)
