@@ -32,4 +32,11 @@ end
 % The gateway only depends on MATLAB's MEX API and Windows named pipes.
 mex('-R2018a', ['-I' here], sourceFile, '-output', fullfile(here, 'biomech_mex'));
 fprintf('Built %s\n', fullfile(here, ['biomech_mex.' mexext]));
+
+there = fullfile(here, "..", "..", "..", "..", "..", "matlab"); 
+if isfolder(there)
+    copyfile(fullfile(here,  ['biomech_mex.' mexext]), fullfile(there, ['biomech_mex.' mexext]));
+    fprintf('\t->\t (and copied it to %s)\n', fullfile(there, ['biomech_mex.' mexext]));
+end
+
 end
