@@ -9,8 +9,10 @@
 #include <cstdlib>
 #include <cstdint>
 #include <cstring>
+#include <fcntl.h>
 #include <fstream>
 #include <iostream>
+#include <io.h>
 #include <map>
 #include <string>
 #include <vector>
@@ -188,6 +190,13 @@ bool product_fits(uint32_t first, uint32_t second, uint32_t& product) {
 }  // namespace
 
 int main() {
+    // stdio defaults to text mode on Windows.  This worker transports arbitrary
+    // bytes, so text-mode LF translation would insert 0x0d before every 0x0a.
+    // In particular, ABI 0.10.0 contains a 0x0a byte, shifting all following
+    // capability dimensions by one byte on the MEX side.
+    if (_setmode(_fileno(stdin), _O_BINARY) == -1 || _setmode(_fileno(stdout), _O_BINARY) == -1)
+        return kStatusProtocolMismatch;
+
     std::map<uint64_t, WorkerHandle> handles;
     uint64_t next_id = 1;
     uint32_t version = 0, op_raw = 0, length = 0;
