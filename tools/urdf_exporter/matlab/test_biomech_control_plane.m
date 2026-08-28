@@ -16,7 +16,9 @@ addpath(here);
 handle = biomech_mex('load', modelXml, false, workerExe);
 cleanup = onCleanup(@() biomech_mex('destroy', handle));
 manifest = jsondecode(biomech_mex('manifest', handle));
+disp(manifest.counts); 
 caps = biomech_mex('capabilities', handle);
+disp(caps);
 assert(caps.nq == manifest.counts.nq && caps.nv == manifest.counts.nv && caps.nu == manifest.counts.nu, ...
     'test_biomech_control_plane:capabilities', 'Worker dimensions do not match its manifest.');
 assert(caps.set_gravity && caps.inverse_activation && caps.generalized_force, ...
