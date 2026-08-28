@@ -37,6 +37,20 @@ The package contains:
 an explicit profile for future structural differences; both currently use the
 same loss-aware rigid-body mapping. Use `--force` to replace an existing output.
 
+Other models can be exported the same way. For `myoElbow`:    
+```powershell
+build\windows-prebuilt-release-msvc\bin\biomech_urdf_exporter.exe `
+    --model-package models\packaged\myoElbow `
+    --output build\urdf_export_myoElbow
+```
+and for `arm26`: 
+```powershell
+build\windows-prebuilt-release-msvc\bin\biomech_urdf_exporter.exe `
+    --model-package models\packaged\arm26 `
+    --output build\urdf_export_arm26
+```
+
+
 ## Mapping and limitations
 
 - Bodies become links. Hinge and slide joints become revolute and prismatic
