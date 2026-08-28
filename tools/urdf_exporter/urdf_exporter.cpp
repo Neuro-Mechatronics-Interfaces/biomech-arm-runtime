@@ -46,6 +46,12 @@ struct Mapping {
     std::string exported;
 };
 
+struct MeshResolution {
+    int source_index = -1;
+    int vertices = 0;
+    int faces = 0;
+};
+
 struct ExportContext {
     const mjModel* model = nullptr;
     fs::path input;
@@ -55,6 +61,7 @@ struct ExportContext {
     std::set<std::string> used_names;
     std::vector<Mapping> body_names;
     std::vector<Mapping> joint_names;
+    std::vector<MeshResolution> mesh_resolutions;
     std::vector<std::string> warnings;
     std::vector<std::string> omitted_features;
     int source_collision_geoms = 0;
@@ -389,7 +396,7 @@ void write_ellipsoid_mesh(const ExportContext& c, int gid) {
     if (!out) throw std::runtime_error("failed writing generated ellipsoid collision mesh");
 }
 
-void write_meshes(const ExportContext& c) {
+void write_meshes(ExportContext& c) {
     const mjModel* m = c.model;
     fs::create_directories(c.output / "meshes");
     std::set<int> used;
@@ -416,6 +423,7 @@ void write_meshes(const ExportContext& c) {
                 << (m->mesh_face[3 * (fa + f) + 2] + 1) << "\n";
         }
         if (!out) throw std::runtime_error("failed writing compiled mesh output");
+        c.mesh_resolutions.push_back({mesh, vn, fn});
     }
     for (int i = 0; i < m->ngeom; ++i) {
         if (m->geom_bodyid[i] != 0 && collision_geom(m, i) && m->geom_type[i] == mjGEOM_ELLIPSOID)
@@ -580,7 +588,9 @@ void write_report(const ExportContext& c) {
     std::ofstream out(c.output / "report.json", std::ios::binary);
     if (!out) throw std::runtime_error("cannot write conversion report");
     const mjModel* m = c.model;
-    out << "{\n  \"schema_version\": 1,\n  \"model_id\": \"" << json_escape(c.model_id)
+    double source_total_mass = 0.0;
+    for (int body = 1; body < m->nbody; ++body) source_total_mass += m->body_mass[body];
+    out << "{\n  \"schema_version\": 2,\n  \"model_id\": \"" << json_escape(c.model_id)
         << "\",\n  \"profile\": \"" << json_escape(c.profile) << "\",\n  \"input\": \""
         << json_escape(c.input.generic_string()) << "\",\n  \"mujoco_version\": \""
         << json_escape(mj_versionString()) << "\",\n  \"source_counts\": {\"nbody\": " << m->nbody
@@ -591,6 +601,44 @@ void write_report(const ExportContext& c) {
         << ", \"collision_geometries\": " << c.exported_collision_geoms
         << ", \"source_collision_geometries\": " << c.source_collision_geoms
         << ", \"meshes\": " << c.exported_meshes << "},\n"
+        << "  \"source_total_mass_kg\": " << number(source_total_mass) << ",\n"
+        << "  \"body_dynamics\": {\n";
+    for (int body = 1; body < m->nbody; ++body) {
+        if (body > 1) out << ",\n";
+        const Mapping& mapping = c.body_names.at(static_cast<size_t>(body - 1));
+        out << "    \"" << json_escape(mapping.source) << "\": {\"urdf_link\": \""
+            << json_escape(mapping.exported) << "\", \"mass_kg\": " << number(m->body_mass[body])
+            << ", \"principal_inertia_kg_m2\": [" << number(m->body_inertia[3 * body]) << ", "
+            << number(m->body_inertia[3 * body + 1]) << ", "
+            << number(m->body_inertia[3 * body + 2]) << "]}";
+    }
+    out << "\n  },\n  \"joint_limits\": {\n";
+    for (int joint = 0; joint < m->njnt; ++joint) {
+        if (joint) out << ",\n";
+        const Mapping& mapping = c.joint_names.at(static_cast<size_t>(joint));
+        out << "    \"" << json_escape(mapping.source) << "\": {\"urdf_joint\": \""
+            << json_escape(mapping.exported) << "\", \"type\": \""
+            << (m->jnt_type[joint] == mjJNT_HINGE ? "revolute" : "prismatic")
+            << "\", \"limited\": " << (m->jnt_limited[joint] ? "true" : "false")
+            << ", \"range\": ";
+        if (m->jnt_limited[joint])
+            out << "[" << number(m->jnt_range[2 * joint]) << ", "
+                << number(m->jnt_range[2 * joint + 1]) << "]";
+        else
+            out << "null";
+        out << "}";
+    }
+    out << "\n  },\n  \"mesh_resolution\": {\"source_mesh_count\": " << m->nmesh
+        << ", \"source_mesh_asset_count\": " << c.mesh_resolutions.size()
+        << ", \"all_exported_obj_count\": " << c.exported_meshes << ", \"assets\": [";
+    for (size_t i = 0; i < c.mesh_resolutions.size(); ++i) {
+        if (i) out << ", ";
+        const MeshResolution& mesh = c.mesh_resolutions[i];
+        out << "{\"source_mesh_index\": " << mesh.source_index << ", \"filename\": \"meshes/mesh_"
+            << mesh.source_index << ".obj\", \"vertices\": " << mesh.vertices
+            << ", \"faces\": " << mesh.faces << "}";
+    }
+    out << "]},\n"
         << "  \"omitted_features\": ";
     write_json_array(out, c.omitted_features);
     out << ",\n  \"warnings\": ";
