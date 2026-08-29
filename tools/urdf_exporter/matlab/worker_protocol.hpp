@@ -39,6 +39,12 @@ enum class Op : uint32_t {
     FitObservations = 13,
     EvaluatePose = 14,
     SolveCmcTrajectory = 15,
+    // Abi advertises the worker's built-in ABI version (major.minor.patch packed
+    // as (major << 16) | (minor << 8) | patch, matching bio_abi_version). It takes
+    // an empty payload and needs no loaded model handle, so the MEX gateway can
+    // negotiate the ABI before the first load and report a real minor instead of
+    // the wrapper's hardcoded default.
+    Abi = 16,
 };
 
 enum Capability : uint32_t {

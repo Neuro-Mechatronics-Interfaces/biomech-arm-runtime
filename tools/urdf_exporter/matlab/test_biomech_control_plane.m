@@ -21,6 +21,15 @@ caps = biomech_mex('capabilities', handle);
 disp(caps);
 assert(caps.nq == manifest.counts.nq && caps.nv == manifest.counts.nv && caps.nu == manifest.counts.nu, ...
     'test_biomech_control_plane:capabilities', 'Worker dimensions do not match its manifest.');
+
+% The handle-less 'abi' op advertises the worker's built-in ABI so MexSession
+% can negotiate a real minor before the first load. It must agree with the
+% per-handle capabilities and expose the wrapper's expected major (0).
+abi = biomech_mex('abi', workerExe);
+assert(isstruct(abi) && isfield(abi, 'major') && isfield(abi, 'minor'), ...
+    'test_biomech_control_plane:abi', 'abi op must return a {major, minor} struct.');
+assert(abi.major == 0 && abi.minor == caps.abi_minor, ...
+    'test_biomech_control_plane:abi', 'abi op minor must match the loaded worker capabilities.');
 assert(caps.set_gravity && caps.inverse_activation && caps.generalized_force, ...
     'test_biomech_control_plane:capabilities', 'Expected control-plane capabilities are unavailable.');
 

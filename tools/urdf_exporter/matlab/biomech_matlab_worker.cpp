@@ -209,7 +209,15 @@ int main() {
             const Op op = static_cast<Op>(op_raw);
             size_t at = 0;
             std::vector<uint8_t> response;
-            if (op == Op::Load) {
+            if (op == Op::Abi) {
+                // Handle-less ABI probe: the packed (major<<16)|(minor<<8)|patch
+                // version is a build constant, so it is available before any model
+                // is loaded. The MEX gateway uses this to advertise a real ABI
+                // minor to its MATLAB wrapper at construction time.
+                expect_end(payload, at);
+                append_u32_le(response, static_cast<uint32_t>(bio_abi_version()));
+                write_response(BIO_OK, response);
+            } else if (op == Op::Load) {
                 const uint8_t start = read<uint8_t>(payload, at);
                 const std::string model = read_string(payload, at, payload.size() - at);
                 BioConfig cfg{};

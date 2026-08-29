@@ -358,6 +358,25 @@ void mexFunction(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
         return;
     }
 
+    if (command == "abi") {
+        // Advertise the worker's built-in ABI to the MATLAB wrapper before the
+        // first load. This spawns the worker (via ensure_worker) and reads the
+        // packed (major<<16)|(minor<<8)|patch version, returning it split into a
+        // {major, minor} struct. An optional worker-executable path lets the
+        // caller probe the ABI before load even when BIOMECH_MATLAB_WORKER is not
+        // set in the environment.
+        const std::string worker_path = nrhs >= 2 ? text(prhs[1], "worker executable") : std::string();
+        const std::vector<uint8_t> response = request(Op::Abi, {}, worker_path);
+        size_t at = 0;
+        const uint32_t abi_version = read<uint32_t>(response, at);
+        const char* fields[] = {"major", "minor"};
+        mxArray* out = mxCreateStructMatrix(1, 1, sizeof(fields) / sizeof(fields[0]), fields);
+        mxSetField(out, 0, "major", mxCreateDoubleScalar((abi_version >> 16) & 0xffu));
+        mxSetField(out, 0, "minor", mxCreateDoubleScalar((abi_version >> 8) & 0xffu));
+        plhs[0] = out;
+        return;
+    }
+
     if (command == "load") {
         require_nrhs(nrhs, 2, "load");
         const std::string model = text(prhs[1], "model path");
