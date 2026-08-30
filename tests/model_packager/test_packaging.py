@@ -38,6 +38,22 @@ def test_package_simple(fixtures, tmp_path, require_probe):
     m = _load_json(out / "manifest" / "model_manifest.json")
     assert m["counts"]["nu"] == 1
     assert m["activation_channels"][0]["name"] == "m"
+    # model_hash is populated (consumers such as biomech.MexSession reject empty)
+    # and is the sha256 of the staged entry XML when no mjb is emitted.
+    assert isinstance(m["model_hash"], str) and len(m["model_hash"]) == 64
+    entry_sha = hashlib.sha256((out / "model" / "model.xml").read_bytes()).hexdigest()
+    assert m["model_hash"] == entry_sha
+
+
+def test_model_hash_is_mjb_sha_when_emitted(fixtures, tmp_path, require_probe):
+    out = tmp_path / "pkg"
+    _package(fixtures, "simple", "model.xml", out, require_probe, emit_mjb=True)
+    m = _load_json(out / "manifest" / "model_manifest.json")
+    # When a compiled model.mjb is shipped, model_hash is that file's sha256 —
+    # the canonical identity of the model the runtime actually loads.
+    mjb_sha = hashlib.sha256((out / "model" / "model.mjb").read_bytes()).hexdigest()
+    assert m["model_hash"] == mjb_sha
+    assert len(m["model_hash"]) == 64
 
 
 def test_license_header_preserved(fixtures, tmp_path, require_probe):

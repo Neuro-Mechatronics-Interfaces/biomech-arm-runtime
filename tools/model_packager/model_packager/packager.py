@@ -17,7 +17,8 @@ from pathlib import Path
 
 from . import names, profiles, scene as scene_mod, xmlio
 from .manifests import (build_dependency_manifest, build_file_records,
-                        build_model_manifest, build_source_provenance, package_hash)
+                        build_model_manifest, build_source_provenance, package_hash,
+                        sha256_file)
 from .resolver import Graph, PackagerError, _norm, build_graph
 from .validate import ProbeResult, ValidationError, find_probe, run_probe
 
@@ -184,6 +185,14 @@ def package(entry, output, *, source_root=None, probe=None, model_id="biomech-mo
     mj_version = probe_res.model.get("mujoco_version", "")
     ts = None if reproducible else datetime.now(timezone.utc).isoformat()
 
+    # Canonical model identity hash. The native probe only echoes a --model-hash
+    # passthrough, so it is computed here from the deterministic staged bytes:
+    # the emitted model.mjb when present (the compiled model shipped to clients),
+    # else the staged entry XML. Consumers such as the MATLAB biomech.MexSession
+    # reject a manifest with an empty model_hash, so this must always be nonempty.
+    model_hash_source = mjb_path if (mjb_path and mjb_path.exists()) else entry_packaged
+    model_hash = sha256_file(model_hash_source)
+
     # Validate + resolve any configured output profiles against the real model
     # (its sites/bodies). Under --strict-names an absent name is fatal; otherwise
     # it is dropped and surfaced as a warning.
@@ -195,7 +204,8 @@ def package(entry, output, *, source_root=None, probe=None, model_id="biomech-mo
 
     model_manifest = build_model_manifest(probe_res, graph, file_records, pkg_hash, model_id,
                                           display_name, reproducible, ts,
-                                          output_profiles=embedded_profiles)
+                                          output_profiles=embedded_profiles,
+                                          model_hash=model_hash)
     dep_manifest = build_dependency_manifest(graph, file_records, pkg_hash)
     provenance = build_source_provenance(graph, file_records, pkg_hash, mj_version, model_id,
                                          reproducible, ts)

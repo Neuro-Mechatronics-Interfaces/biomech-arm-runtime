@@ -93,6 +93,17 @@ python tools/model_packager/package_model.py `
 build/windows-prebuilt-release-msvc/bin/biomech_server.exe --model-package models/packaged/arm26
 ```
 
+Each package's `manifest/model_manifest.json` carries a nonempty `model_hash` — the
+canonical identity of the compiled model. With `--emit-mjb` (used by all commands above)
+it is the SHA-256 of the shipped `model/model.mjb`; without it, the SHA-256 of the staged
+entry XML. The packager computes this from the deterministic staged bytes, so re-running a
+command with unchanged inputs reproduces the same `model_hash`. This is distinct from the
+whole-package `package_hash` in `dependency_manifest.json`. Consumers that pin model
+identity — e.g. the MATLAB `biomech.MexSession` (`matlab/+biomech/MexSession.m`), which
+**rejects a manifest whose `model_hash` is empty** and falls back to a sensor-only session
+— depend on this field being populated, so regenerate a package with these commands rather
+than hand-editing a manifest.
+
 ## Viewer and deterministic replay
 
 ```powershell

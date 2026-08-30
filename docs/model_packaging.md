@@ -117,9 +117,14 @@ Nonzero exit on any failure (dependency, validation, or packaging error).
 
 `model_manifest.json` is the shared runtime manifest (`schema_version: 4`, the same shape `bio_get_manifest` returns) plus a `package` envelope:
 
-- top level: `model_id`, `model_display_name`, `mujoco_version`,
+- top level: `model_id`, `model_display_name`, `model_hash`, `mujoco_version`,
   `physics_timestep_s`, `substeps_per_frame`, `frame_period_s`, `counts`
   (`nq,nv,nu,na,nbody,njnt,ntendon,nsensor,nsensordata,ngeom,nsite,nmesh`).
+  `model_hash` is the compiled model's canonical identity: the SHA-256 of the
+  emitted `model/model.mjb` when `--emit-mjb` is set, else of the staged entry
+  XML. It is always nonempty (consumers such as the MATLAB `biomech.MexSession`
+  reject an empty `model_hash`) and is distinct from the whole-package
+  `package_hash` in the `package{}` envelope.
 - `activation_channels[]`: `index`, `name`, `units`, `minimum`/`maximum`,
   `is_muscle` (from MuJoCo gain/bias type, never name heuristics),
   `has_activation`, `act_index`/`act_num` (activation-state address; `nu != na`

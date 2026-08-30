@@ -123,13 +123,22 @@ def build_source_provenance(graph: Graph, file_records: list[dict], pkg_hash: st
 def build_model_manifest(probe: ProbeResult, graph: Graph, file_records: list[dict],
                          pkg_hash: str, model_id: str, display_name: str,
                          reproducible: bool, timestamp: str | None,
-                         output_profiles: dict | None = None) -> dict:
+                         output_profiles: dict | None = None,
+                         model_hash: str = "") -> dict:
     """The runtime-consumable manifest: the probe's model section (schema v2) plus
     a packaging envelope. `output_profiles` (already validated against the model)
-    is embedded so the runtime/consumers can resolve the curated subset once."""
+    is embedded so the runtime/consumers can resolve the curated subset once.
+
+    `model_hash` is the compiled model's canonical identity (SHA-256 of the emitted
+    model.mjb, or of the staged entry XML when no mjb is emitted). The native probe
+    only echoes a `--model-hash` passthrough, so the packager computes it from the
+    deterministic staged bytes and writes it here; consumers (e.g. the MATLAB
+    biomech.MexSession) require a nonempty model_hash."""
     model = dict(probe.model)  # copy the shared schema-v2 model manifest
     if output_profiles:
         model["output_profiles"] = output_profiles
+    if model_hash:
+        model["model_hash"] = model_hash
     rev = git_revision(graph.source_root) or git_revision(graph.entry.parent)
     model["model_id"] = model_id
     if display_name:
