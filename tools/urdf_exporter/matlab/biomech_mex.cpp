@@ -334,8 +334,15 @@ mxArray* state(uint64_t id) {
     mxSetField(out, 0, "qfrc_actuator", copy_double_array(response, at, counts[6]));
     mxSetField(out, 0, "ten_length", copy_double_array(response, at, counts[7]));
     mxSetField(out, 0, "ten_velocity", copy_double_array(response, at, counts[8]));
-    mxSetField(out, 0, "site_pose", copy_double_array(response, at, counts[9]));
-    mxSetField(out, 0, "body_pose", copy_double_array(response, at, counts[10]));
+    // Reshape site_pose/body_pose to 7-by-nbody (pos[3] + quat[4] per body),
+    // matching the evaluate_pose op so MuscleOverlay.bodyPoseMatrix receives the
+    // shape it expects. The worker still sends nbody*7 flat doubles on the wire.
+    mxArray* sites = copy_double_array(response, at, counts[9]);
+    if (counts[9] % 7 == 0) { mxSetM(sites, 7); mxSetN(sites, counts[9] / 7); }
+    mxSetField(out, 0, "site_pose", sites);
+    mxArray* bodies = copy_double_array(response, at, counts[10]);
+    if (counts[10] % 7 == 0) { mxSetM(bodies, 7); mxSetN(bodies, counts[10] / 7); }
+    mxSetField(out, 0, "body_pose", bodies);
     return out;
 }
 
