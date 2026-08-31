@@ -50,3 +50,28 @@ jobs:
           pip install -r tools/model_packager/requirements.txt
           $env:PATH = "$PWD\build\windows-prebuilt-release-msvc\bin;$env:PATH"
           python -m pytest tests/model_packager -q
+      # MATLAB gateway: package the MEX + worker + DLLs as one lockstep bundle,
+      # then run the control-plane test (positive fit regression, multi-point
+      # SITE/BODY batches, invalid inputs, image-camera fit, and staged-bundle
+      # provenance) against the just-packaged bundle. build_biomech_mex stages
+      # the bundle into a scratch destination here so packaging is verified in
+      # CI without a checked-in Mudra matlab directory.
+      - name: Set up MATLAB
+        uses: matlab-actions/setup-matlab@v2
+      - name: Package + validate MATLAB gateway bundle
+        uses: matlab-actions/run-command@v2
+        with:
+          command: |
+            here = fullfile(pwd, 'tools', 'urdf_exporter', 'matlab');
+            addpath(here);
+            repoRoot = pwd;
+            buildDir = fullfile(repoRoot, 'build', 'windows-prebuilt-release-msvc', 'bin');
+            setenv('PATH', [buildDir pathsep getenv('PATH')]);
+            bundleDir = fullfile(tempdir, 'biomech_matlab_bundle_ci');
+            if isfolder(bundleDir), rmdir(bundleDir, 's'); end
+            mkdir(bundleDir);
+            build_biomech_mex(repoRoot, buildDir);
+            stage_biomech_bundle(repoRoot, buildDir, bundleDir, fullfile(here, ['biomech_mex.' mexext]));
+            setenv('BIOMECH_MATLAB_BUNDLE_DIR', bundleDir);
+            results = runtests(fullfile(here, 'test_biomech_control_plane.m'));
+            assertSuccess(results);

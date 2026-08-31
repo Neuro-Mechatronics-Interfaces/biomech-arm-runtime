@@ -33,10 +33,16 @@ end
 mex('-R2018a', ['-I' here], sourceFile, '-output', fullfile(here, 'biomech_mex'));
 fprintf('Built %s\n', fullfile(here, ['biomech_mex.' mexext]));
 
-there = fullfile(here, "..", "..", "..", "..", "..", "matlab"); 
+% Stage the whole gateway bundle in lockstep. The MEX, the host-native worker,
+% and the two runtime DLLs (biomech.dll, mujoco.dll) must never drift apart, so
+% they are copied together with a provenance manifest and only after every input
+% is present. Staging aborts (before touching the checked-in matlab directory) if
+% any native artifact is missing.
+there = char(fullfile(here, "..", "..", "..", "..", "..", "matlab"));
 if isfolder(there)
-    copyfile(fullfile(here,  ['biomech_mex.' mexext]), fullfile(there, ['biomech_mex.' mexext]));
-    fprintf('\t->\t (and copied it to %s)\n', fullfile(there, ['biomech_mex.' mexext]));
+    stage_biomech_bundle(repoRoot, buildDir, there, fullfile(here, ['biomech_mex.' mexext]));
+else
+    fprintf('Skipping bundle staging: destination directory not found (%s)\n', there);
 end
 
 end

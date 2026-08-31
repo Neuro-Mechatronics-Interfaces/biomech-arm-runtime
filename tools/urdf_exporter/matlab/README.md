@@ -31,6 +31,16 @@ build_biomech_mex(repoRoot, buildBinDir)
 
 The initial pipe gateway is Windows-only; a non-Windows MATLAB worker can be added later using the same serialized protocol.
 
+## Lockstep bundle packaging
+
+`build_biomech_mex` builds the MEX and then calls `stage_biomech_bundle` to copy the four artifacts that must never drift apart as one verified unit: the MEX (`biomech_mex.<mexext>`), the host-native worker (`biomech_matlab_worker.exe`), and the two runtime DLLs (`biomech.dll`, `mujoco.dll`). Staging aborts before touching the destination when any input is absent, assembles the bundle in a temporary staging directory, verifies the staged hashes, and only then swaps the set into place. A destination directory can be staged directly:
+
+```matlab
+stage_biomech_bundle(repoRoot, buildBinDir, destDir);
+```
+
+Alongside the artifacts it writes `biomech_bundle_provenance.json` recording the worker protocol version (`kProtocolVersion`), the negotiated native ABI (`major.minor`), the model capability dimensions (`nq`, `nv`, `nu`, `nsite`, `nbody`, and the capability flags), the runtime source revision (git `HEAD`, suffixed `-dirty` when the tree is modified), and a SHA-256 hash and byte count for every artifact. The provenance lets a consumer detect a mismatched MEX/worker/DLL set before loading it.
+
 ## Gateway commands
 
 The initial gateway keeps ownership and data transfer explicit:
@@ -103,4 +113,12 @@ results = runtests('tools/urdf_exporter/matlab/test_biomech_control_plane.m');
 assertSuccess(results)
 ```
 
-The test checks worker capability dimensions, gravity, inverse/force output shape and status, pose dimensions, CMC timestamp ownership, malformed fit rejection, and orderly teardown. 
+The test checks worker capability dimensions, gravity, inverse/force output shape and status, pose dimensions, CMC timestamp ownership, and orderly teardown. It also runs a positive kinematic-fit regression and bundle checks:
+
+- `testPositiveSiteFitRegression` fits the model's own site-0 world position and asserts `qpos` length equals `nq`, `matched_count == 1`, `rejected_count == 0`, `converged`, near-zero before/after residuals that do not worsen, the echoed capture timestamp, a positive `model_generation`, and that the live `qpos` is unchanged (fits are candidate-only).
+- `testMultiPointSiteAndBodyBatches` fits multi-point SITE and BODY identity batches and asserts every observation matches with the live state untouched.
+- `testInvalidFitInputs` asserts the native fitter rejects an out-of-range target id, an invalid `target_type`, and an `image_2d` batch without camera metadata (all `biomech_mex:worker_status`), and that a zero-confidence observation is counted as `rejected` while the batch still solves.
+- `testImageCameraFit` projects the true site with pinhole camera metadata and asserts the image-space fit matches with a small residual.
+- `testStagedBundleProvenance` locates the staged/checked-in bundle (via `BIOMECH_MATLAB_BUNDLE_DIR` or the Mudra `matlab` directory), verifies every recorded artifact hash against the on-disk file, and loads the checked-in worker/MEX to produce a valid identity fit whose candidate leaves the live state unchanged.
+
+Set `BIOMECH_MATLAB_BUNDLE_DIR` to point the bundle-provenance test at a specific staged bundle (CI stages into a scratch directory and sets this variable). The malformed-fit rejection remains part of `testControlPlane`.
