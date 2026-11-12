@@ -44,11 +44,15 @@ Phase 6 (viewer + replay) is implemented: an optional native GLFW/OpenGL viewer 
 
 Prerequisites: Visual Studio 2022 Build Tools (or Community), Windows SDK 10.0.22000+, CMake, and Ninja. The **default preset uses MSVC**; `clang-cl` is an optional faster preset (needs the "C++ Clang tools for Windows" VS component). See [`docs/toolchain.md`](docs/toolchain.md).
 
-1. Fetch the pinned MuJoCo prebuilt release into vendor/mujoco ```bash
+1. Fetch the pinned MuJoCo prebuilt release into vendor/mujoco
+
+```bat
 powershell tools/bootstrap/fetch_mujoco.ps1
 ```
 
-2. From a VS developer environment (x64 Native Tools prompt, or run vcvars64): ```bash
+2. From a VS developer environment (x64 Native Tools prompt, or run vcvars64):
+
+```bat
 "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"
 cmake --preset windows-prebuilt-release-msvc
 cmake --build --preset windows-prebuilt-release-msvc
