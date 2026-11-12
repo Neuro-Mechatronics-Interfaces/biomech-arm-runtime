@@ -1,5 +1,7 @@
 # Integrating the biomech-runtime AAR into MyoHID
 
+For the current implementation review, use [primary_model.md](primary_model.md), [native_api.md](native_api.md), and the [128-channel HDsEMG validation plan](hdsemg_integration.md). The hand-target assets in this checkout identify `myoHand` (39 actuator channels); JNI itself is model-independent. The full MyoHID application is external, so the historical observations below do not establish a working sleeve decoder or current app integration.
+
 This is a forward-looking contract. **No file under
 `C:\MyRepos\Python\Mudra\android\MyoHID` is modified by this task** — the directory
 was inspected read-only to make this integration concrete. It describes how MyoHID
@@ -106,7 +108,7 @@ fun onActivation(seq: Long, sourceTimeNs: Long, activation: FloatArray) {
 }
 ```
 
-`activation.size` must equal `modelInfo.channelCount` (63 for `myoArm`).
+`activation.size` must equal `modelInfo.channelCount` (39 for `myoHand`, 63 for `myoArm`). Electrode channels require a calibrated upstream mapping into these actuator channels.
 
 ## 6. Expected normalized channel ordering
 
@@ -120,14 +122,12 @@ values are clamped per the runtime's clamp policy.
 `sourceTimeNs` is the upstream capture time on a monotonic clock
 (`System.nanoTime()` is appropriate). The runtime records when each frame is applied
 and reports `inputAgeNs = producedWallNs − inputSourceTimeNs` in every snapshot.
-`sequence` must strictly increase per stream; equal/lower or stale frames are
-dropped (freshest-wins).
+`sequence` must strictly increase per stream; equal/lower or stale frames are checked and dropped at simulation consumption. `ACCEPTED` means enqueued, not necessarily applied; inspect `appliedSequence`. Verify acquisition/native clock offset and drift before interpreting input age.
 
 ## 8. Threading expectations
 
 The AAR owns the physics thread. MyoHID must not step MuJoCo from a UI timer. Submit
-from the decode thread; poll from a UI/collector loop. `submit`/`poll` are safe
-concurrently. Keep lifecycle calls (`load`/`reset`/`save`/`close`) off the hot path.
+from one decode thread; poll from one UI/collector loop. One submitter and one poller are safe concurrently; multiple submitters or pollers are not covered by the native SPSC/scratch-buffer contract. Keep lifecycle calls (`load`/`reset`/`save`/`close`) off the hot path.
 
 ## 9. Lifecycle calls
 
@@ -163,15 +163,15 @@ sharing.
 
 - `submitActivationFrame` → `SubmitResult` (`ACCEPTED`/`STALE`/`CHANNEL_MISMATCH`/
   `INVALID`); never throws.
-- `pollState` → `null` until first snapshot; throws only after `close`.
+- `pollState` → nullable on `NO_STATE`; creation already publishes an initial snapshot. Other native failures or use after close can throw. Deduplicate repeated `frameIndex` values.
 - `load`/`save`/`restore`/asset extraction → `BiomechException(status, message)`.
 - Numerical trouble surfaces as `state.isNumericalWarn` / `isDiverged` and the
   `numericalWarningCount` counter, not as exceptions.
 
 ## 13. Recording / replay hooks
 
-`rt.startRecording(path, recordApplied=true)` writes submitted frames to a `.bactr`
-file; `stopRecording()` finalizes it. `ReplayReader.open(path)` + `stepFrame`
+`rt.startRecording(path, recordApplied=true)` currently writes submitted frames to a `.bactr`
+file on the submit path; `recordApplied` is stored but does not write applied records. `stopRecording()` finalizes it. Record synchronized EMG, kinematics, loads and actual applied-state provenance separately, and measure disk-I/O delay. `ReplayReader.open(path)` + `stepFrame`
 (lockstep) or `submitActivationFrame` (real-time) replays a recording. Useful for
 capturing a session's activation stream for offline analysis or regression.
 

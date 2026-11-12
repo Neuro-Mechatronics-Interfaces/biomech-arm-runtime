@@ -6,6 +6,8 @@ the real-time timing policy, activation semantics, the state schema, and the
 benchmark results. It is the reproducibility reference for the biomechanical
 runtime.
 
+For the current hand-focused entry point, API contract, and validation gaps, see [primary_model.md](primary_model.md) and [native_api.md](native_api.md). The benchmark tables below are historical measurements, not new Android or sleeve validation results.
+
 ## Pinned dependencies
 
 | Component | Version / commit | Notes |
@@ -77,6 +79,8 @@ All three: **0 MuJoCo warnings**, finite after `mj_forward` + zero-control steps
 `.mjb` round-trips with matching `nq/nv/nu/na`, and byte-reproducible package hash
 across two builds. Every actuator is a MuJoCo muscle (gain/bias type = muscle,
 dyntype = muscle); there are **no non-muscle control channels** to exclude.
+
+The table describes neutral anatomical entries. Current `myoArm` packaging also injects `rest_surface` and free-joint `prop_ball` from `config/models.json`: the inspected package has **nq=45, nv=44, nbody=42, njnt=39, ngeom=163**, while nu/na remain 63. Query each generated manifest rather than assuming the historical counts.
 
 ## Timing policy (Phase 3G): interval-driven substeps
 
@@ -180,6 +184,8 @@ named outputs** (present in the pinned models):
 - There is no literal `wrist`/`palm` site; use `R.Radius_marker`/`R.Ulna_marker`
   for the wrist and the hand-root body for the palm.
 
+The arm landmarks above are not present in every hand package: the inspected `myoHand` profile resolves only the five fingertips and records missing radius/ulna marker sites. Resolve the actual package profile. Existing body candidates are retained together (`lunate`, `firstmc`, `radius` in the inspected packages); select/calibrate a palm frame explicitly rather than assuming that the first valid candidate is the unique palm.
+
 Note the state size scales with `nsite` (arm: 507 sites → `site_pose` is 3549
 doubles/frame). The data is already present and cheap enough that all four models
 hold the 10 ms budget.
@@ -193,7 +199,7 @@ the real model (drop+warn on absent by default, error under `--strict-names`) an
 the resolved profile is embedded in `manifest/model_manifest.json` under
 `output_profiles`. The hand-root **body** (for palm pose / camera tracking) is
 given as an ordered candidate list because the models name it differently; the
-packager keeps whichever exists. A MuJoCo-free consumer resolves the profile's
+packager retains all existing candidates and reports missing names. The consumer must select and calibrate its palm frame. A MuJoCo-free consumer resolves the profile's
 names to dense indices once and copies only the subset per frame — the full state
 API is unchanged. See [`viewer_replay.md`](viewer_replay.md) and
 [`state_fields.md`](state_fields.md).
@@ -247,8 +253,7 @@ ctest --test-dir build/windows-prebuilt-release-msvc --output-on-failure
 - `myoArmNoHandMuscles` static generation (mjSpec `edit_fn_arm_reaching`) is not
   run here; the alias packages the full arm base. Generating it needs MuJoCo
   Python + MyoSuite env.
-- Rendering (Phase 3J / roadmap Phase 6) remains a stub (`apps/biomech_viewer`).
-- A named-site output subset (Phase 3I optimization) is documented but not yet
-  wired into package metadata; all sites are exposed in the meantime.
+- Rendering and replay are implemented; see [viewer_replay.md](viewer_replay.md).
+- Named-site profiles are implemented as package metadata and consumed by Android JNI. The C state continues to expose all sites.
 - Physics-only vs physics+extraction cost split is not separately instrumented;
   the combined per-frame cost is comfortably within budget for all models.

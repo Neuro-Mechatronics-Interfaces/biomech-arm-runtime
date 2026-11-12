@@ -100,7 +100,7 @@ a held load persists until changed (all-zero clears it). Save/restore blobs are
   entry of `site_pose`/`site_vel`/`contact_force`. Palm, wrist, and fingertip
   sites are a subset; select them by name from the manifest.
 - **Joints:** `qpos`/`qvel` follow MuJoCo's `jnt_qposadr`/`jnt_dofadr` ordering.
-  A future manifest revision will publish an explicit joint→index table.
+  The manifest already publishes `joints` entries with `index`, `name`, `type`, `qposadr`, `dofadr`, `limited`, and `range`. Use addresses rather than treating joint IDs as array offsets; scene free joints make `nq` and `nv` differ.
 - **Bodies:** the manifest now includes a `bodies` array (`index`, `name`,
   `parent`) so output-profile body references (e.g. the hand-root body) and the
   viewer's camera-tracking targets resolve names to ids once at init.

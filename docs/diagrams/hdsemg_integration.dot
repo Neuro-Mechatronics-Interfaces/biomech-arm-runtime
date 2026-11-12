@@ -1,0 +1,21 @@
+digraph hdsemg {
+  graph [rankdir=LR, bgcolor="white", fontname="Arial", label="Proposed HDsEMG integration; dashed boxes require external implementation", labelloc=t];
+  node [shape=box, fontname="Arial", fontsize=11, style="rounded,dashed"];
+  edge [fontname="Arial", fontsize=10];
+  acquisition [label="128-channel sleeve\nraw signals + capture clock"];
+  features [label="Causal preprocessing\nfeatures + quality mask"];
+  clusters [label="Unsupervised structure\nPCA / NMF / clustering"];
+  decoder [label="Calibrated decoder\n39 excitations or nq pose"];
+  runtime [label="Existing myoHand runtime\nsubmit + step / evaluatePose", style="rounded,solid"];
+  truth [label="Independent reference\nkinematics + object / force"];
+  evaluation [label="Held-out validation\npose error + cluster stability"];
+  acquisition -> features [label="samples + montage"];
+  features -> clusters [label="training split"];
+  features -> decoder [label="timestamped windows"];
+  decoder -> runtime [label="model-indexed vectors"];
+  runtime -> evaluation [label="copied state / scratch pose"];
+  clusters -> evaluation [label="frozen assignments"];
+  truth -> evaluation [label="synchronized evidence"];
+  {rank=same; clusters; decoder}
+  {rank=same; runtime; truth}
+}

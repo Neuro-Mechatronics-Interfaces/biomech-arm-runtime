@@ -1,25 +1,12 @@
-# Inverse activation: kinematic target → muscle activation — design & handoff
+# Inverse activation: kinematic target to model activation reference
 
-> **Implementation status (ABI minor 4).** The inverse pipeline is IMPLEMENTED in
-> the runtime, C ABI, and Android JNI/Kotlin. What landed: the ABI bumped 0.3 → 0.4
-> with `bio_inverse_activation` / `bio_inverse_activation_for_joints`, a new
-> `BIO_ERR_INFEASIBLE` status, the pure static-optimization QP
-> (`src/inverse/static_optimization.{hpp,cpp}`) compiled into both the core and
-> portable libs, and Android `inverseActivation` / `inverseActivationForJoints`
-> plus `ModelInfo.joints`. **Verified:** the static-optimization QP has a standalone
-> MuJoCo-free unit test (`tests/inverse/test_static_optimization.cpp`, in the CI
-> gate) that passes — feasible, redundant, weighted, bounds, and infeasible cases.
-> The MuJoCo-coupled half (`mj_inverse` + moment-arm/gain assembly on a scratch
-> `mjData`) was g++-object-compiled against the vendored MuJoCo 3.2.6 headers but
-> **not behaviour-verified** (no local MuJoCo build), exactly as the ABI-minor-3
-> features in [extrinsic_forces_and_afferents.md](extrinsic_forces_and_afferents.md)
-> were. The acceptance items that need a running myoHand model (flexor-dominated
-> activation, forward-replay round-trip, gravity load) are written up below as the
-> verification plan for a MuJoCo-capable machine.
+The static inverse API was introduced in ABI minor 4 and remains implemented in the current **0.10.0** C ABI and Android JNI/Kotlin surface. It uses `src/inverse/static_optimization.*` and dedicated MuJoCo scratch state. The [current repository review](primary_model.md) records a successful native build and regression results, including the optimization kernel and MuJoCo-coupled elbow CMC analysis. The hand-specific inverse/forward-replay and load-validation acceptance work below remains distinct from those checks.
+
+See [native_api.md](native_api.md) for C/JNI ownership, statuses, and method mapping, and [hdsemg_integration.md](hdsemg_integration.md) for how to evaluate these references against synchronized recordings.
 
 ## Why
 
-A downstream consumer (the MyoHID Android app) calibrates a per-digit EMG→muscle-activation adapter against a *target* activation. Its previous target was heuristic: "the muscles a lookup table names for this movement, all at the analog gauge level, everything else 0" — which ignores moment arms, gravity, muscle redundancy, and velocity terms. This feature exposes the physically-correct target instead: for a desired posture/trajectory, the muscle activations that would actually produce it under the model.
+A downstream consumer can calibrate a per-digit EMG-to-activation adapter against a model-derived reference. Static optimization uses moment arms, force-length/velocity behavior, and an effort prior to allocate the generalized force required for specified kinematics. It selects one bounded solution under the model assumptions. It does not identify a unique physiological activation pattern or recover unobservable simultaneous co-contraction.
 
 This is the inverse of the forward real-time path (`submitActivationFrame → physics → pollState`). It is **additive** and **control-plane**: it never touches the lock-free activation/state triple buffer, never runs on the poll/submit hot path, and does not perturb a running forward simulation beyond briefly taking the sim mutex.
 
@@ -29,7 +16,7 @@ For a kinematic target `(qpos, qvel?, qacc?)`:
 
 ### 1. Inverse dynamics (MuJoCo)
 
-On a **dedicated scratch `mjData`** (`inv_d_`, distinct from the live `d_`), set `qpos`, `qvel` (0 if omitted), `qacc` (0 if omitted → a quasi-static *hold*), then call `mj_inverse`. The result `d->qfrc_inverse` is the generalized force the actuators must supply, **already net of gravity, passive muscle force, and the Coriolis/centrifugal bias** (MuJoCo moves those to the other side of the inverse equation). So a gravity-loaded hold produces a nonzero antigravity `qfrc_inverse`, and the solve returns nonzero antigravity activation even at a "0" gauge level.
+On a **dedicated scratch `mjData`** (`inv_d_`, distinct from live `d_`), reset data, set `qpos`, `qvel` (zero if omitted), and `qacc` (zero if omitted), then call `mj_inverse`. Both derivatives zero specify a static hold. The implementation passes the resulting `qfrc_inverse` to the force-allocation solver and subtracts actuator passive bias as shown below. A gravity-loaded hold may require nonzero activation. Resetting scratch data clears applied forces and restores default scene state: live `setBodyWrench` and object placement are not copied into this solve. Verify intended load/contact conventions before constructing manipulation labels.
 
 `mj_inverse` also populates the sparse transmission moments (`actuator_moment`/`moment_rownnz`/`moment_rowadr`/`moment_colind`) and the per-actuator `actuator_length`/`actuator_velocity` used next.
 
@@ -42,14 +29,14 @@ A[dof, i] = moment_{i,dof} · gain_i
 b[dof]    = qfrc_inverse[dof] − Σ_i moment_{i,dof} · bias_i        (net of passive)
 ```
 
-and we solve the standard OpenSim/CMC static-optimization problem
+The ideal constrained activation-allocation problem is
 
 ```
 minimize   Σ_i a_i²          (activation-squared objective)
 subject to A a = b ,  0 ≤ a_i ≤ 1
 ```
 
-returning `a` — one activation per actuator, in manifest order, length `channelCount` (== `nu`), each clamped to `[0,1]`. This is **identical in shape and order to what `submitActivationFrame` consumes**, so MyoHID can regress EMG features against it directly.
+The implementation uses the regularized bounded least-squares objective below rather than enforcing exact equality for every target. It returns one activation per actuator in manifest order, length `channelCount` (== `nu`), bounded to `[0,1]`. The forward submission vector has the same shape/order but represents **excitation**. Directly replaying static activation as excitation does not invert activation dynamics during motion. Treat these as candidate reference labels and evaluate them with independent kinematics/force recordings.
 
 #### The solver (`src/inverse/static_optimization.cpp`)
 

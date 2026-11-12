@@ -6,6 +6,9 @@ MuJoCo biomechanical arm/hand runtime, plus a standalone validation app
 
 - Full architecture, toolchain pins, and build steps: [`docs/android_port.md`](../docs/android_port.md)
 - Kotlin/JNI API reference: [`docs/android_api.md`](../docs/android_api.md)
+- Primary hand model and current validation: [`docs/primary_model.md`](../docs/primary_model.md)
+- C/JNI method map and ownership: [`docs/native_api.md`](../docs/native_api.md)
+- 128-channel sleeve integration and testing: [`docs/hdsemg_integration.md`](../docs/hdsemg_integration.md)
 - MyoHID integration contract: [`docs/android_myohid_integration.md`](../docs/android_myohid_integration.md)
 
 ## Quick start

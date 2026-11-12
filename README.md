@@ -24,7 +24,7 @@ Online EMG pipeline / analysis / feedback
 
 ## Status
 
-This is the **runtime foundation** (Phase 1/3/4/5 skeleton). It contains:
+The runtime includes forward simulation, inverse/trajectory analysis, Android JNI/Kotlin bindings, and the following core components:
 
 - The stable C ABI (`bio_create`, `bio_submit_activation`, `bio_poll_state`, ...).
 - A C++20 core: three-thread architecture (input / simulation / render), lock-free transport (SPSC ring + triple-buffer mailbox), a fixed-rate `mj_step` loop with zero-order-hold and deadline accounting, and versioned state-snapshot extraction.
@@ -39,6 +39,16 @@ Phase 6 (viewer + replay) is implemented: an optional native GLFW/OpenGL viewer 
 > The C++ code is written against the public MuJoCo C API. It is not yet compiled in
 > CI because MuJoCo is not vendored in the checkout — run the bootstrap first
 > (see below).
+
+## Hand model and integration documentation
+
+Use [`myoHand` as the hand-focused reference](docs/primary_model.md); Android JNI is model-independent and also supports the full `myoArm`. The reference guide records model-selection evidence, current package dimensions, tested capabilities, and integration gaps.
+
+- [C ABI / JNI method map, ownership, timing, threading, and native example](docs/native_api.md)
+- [Kotlin / Android API](docs/android_api.md)
+- [128-channel HDsEMG sleeve integration and validation plan](docs/hdsemg_integration.md): synchronized recording, unsupervised structure, pose-prediction baselines, and object-manipulation test gates
+
+The current native header ABI is 0.10.0. This library consumes model excitation, so a sleeve needs an upstream acquisition/calibration/decoder layer; no trained sleeve decoder or human manipulation validation ships here.
 
 ## Build (Windows 11)
 
@@ -126,6 +136,20 @@ biomech_replay.exe --model-package models/packaged/myoElbow `
 ```
 
 See [`docs/viewer_replay.md`](docs/viewer_replay.md) for controls, overlays, the `.bactr` recording format, determinism guarantees, and curated output profiles.
+
+## Additional Documentation
+
+| Topic | Documentation |
+| --- | --- |
+| Primary model and repository review | [Model selection, dimensions, validation, and integration gaps](docs/primary_model.md) |
+| Runtime APIs and state | [C ABI / JNI contract and example](docs/native_api.md), [Kotlin / Android API](docs/android_api.md), [state-field dictionary](docs/state_fields.md) |
+| HDsEMG sleeve integration | [128-channel acquisition, clustering, pose prediction, and manipulation-validation plan](docs/hdsemg_integration.md) |
+| Inverse analysis and external kinematics | [Static inverse activation](docs/inverse_activation.md), [CMC activation trajectories](docs/cmc_activation.md), [kinematic fitting](docs/kinematic_fit.md) |
+| Models and packaging | [MyoSuite model progression](docs/myosuite_models.md), [model packaging](docs/model_packaging.md) |
+| Android deployment | [Android build and sample](android/README.md), [port details](docs/android_port.md), [MyoHID integration contract](docs/android_myohid_integration.md) |
+| Scene loads and afferents | [Extrinsic forces and muscle-spindle estimates](docs/extrinsic_forces_and_afferents.md) |
+| Rendering and replay | [Viewer controls, recording, and deterministic replay](docs/viewer_replay.md) |
+| Planned work | [Project roadmap](docs/roadmap.md) |
 
 ## Collaborator setup: MCP servers
 
