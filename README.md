@@ -127,6 +127,109 @@ biomech_replay.exe --model-package models/packaged/myoElbow `
 
 See [`docs/viewer_replay.md`](docs/viewer_replay.md) for controls, overlays, the `.bactr` recording format, determinism guarantees, and curated output profiles.
 
+## Collaborator setup: MCP servers
+
+Install the Handoff, GraphViz, and LaTeX MCP servers with `pip install -r tools/mcp/requirements.txt` inside the project `.venv`, or run `tools/mcp/install-mcp.ps1`. See [`docs/mcp_setup.md`](docs/mcp_setup.md) for registration and system dependencies.
+
 ## Licensing
 
-MuJoCo (Apache-2.0) and MyoSuite model assets (Apache-2.0) retain their upstream attribution. See [`NOTICE`](NOTICE). This repository's own sources are under the license in [`LICENSE`](LICENSE). 
+MuJoCo (Apache-2.0) and MyoSuite model assets (Apache-2.0) retain their upstream attribution. See [`NOTICE`](NOTICE). This repository's own sources are under the license in [`LICENSE`](LICENSE).
+
+<!-- handoff-mcp:begin (managed by `handoff-mcp init --vscode`) -->
+## Handoff MCP — session memory for agents
+
+This repo has the `handoff` MCP server configured (see `.mcp.json` /
+`.codex/config.toml`). It is a durable, project-scoped place to leave
+breadcrumbs between sessions. Use it instead of re-deriving context.
+
+**At the start of a session**, call `handoff_list` to reload where prior work
+stopped and what to do next, and `todo_list` for outstanding next steps. This is
+cheaper and more reliable than re-reading the whole transcript.
+
+**While working**, when you find something that must be done but is not the
+current focus, call `todo_add` rather than holding it in the conversation.
+
+**When context gets heavy** (stale greps, large logs, finished sub-tasks pile
+up), call `context_report`, then `context_compact` — it returns a
+summarise-then-handoff procedure and can persist the summary as a handoff in one
+call.
+
+**At the end of a work chunk**, call `handoff_add` with a summary, next steps,
+and the few key facts (file paths, decisions, gotchas) the next worker needs. A
+fresh session can then resume from `handoff_list` alone.
+
+**Close the loop** with `todo_update` (done/dropped) and `handoff_resolve` so
+the open lists stay a true worklist.
+
+| Tool | Use it to |
+| --- | --- |
+| `handoff_list` | Reload breadcrumbs at session start. |
+| `handoff_add` | Record where you stopped and what is next. |
+| `handoff_resolve` | Mark a handoff done. |
+| `todo_add` / `todo_list` / `todo_update` | Track next-step TODOs. |
+| `project_status` | Counts of open todos and handoffs. |
+| `context_report` / `context_compact` | Notice and shrink a bloated context window. |
+
+Every tool is scoped to this project only; there is no way to reach another
+project's data. Full reference: `docs/TOOL_GUIDE.md`.
+<!-- handoff-mcp:end -->
+
+<!-- graphviz-mcp:begin -->
+## GraphViz MCP diagrams
+
+This repository is configured to use the [GraphViz MCP server](https://graphviz.org/) for
+maintainable technical diagrams. Claude Code (`.mcp.json`) and Codex (`.codex/config.toml`)
+launch the stdio server automatically; no daemon or open server workspace is required.
+
+Treat a version-controlled `.dot` file as the source of truth and SVG as the default
+generated artifact (PNG for compatibility, PDF for publication). Any single graph is limited
+to five rows, five columns, and 25 nodes including boundary endpoints. Small oversized
+layouts reflow into one image. Larger graphs use connectivity and labeled clusters or node
+`mcp_group` attributes to form meaningful detail panels. Panels preserve labeled boundary
+connections; the overview summarizes actual contents. Generated `.bounded.dot`, parent and
+inner `.dot` files stay beside the source. Publish/sync embeds detail panels in Markdown.
+
+### Typical workflows
+
+**Author a new diagram and keep the source under version control**
+
+> Use the GraphViz MCP tools to document this state machine. Keep the DOT source under
+> `docs/diagrams/`, render it to SVG, and link the diagram from the relevant Markdown.
+
+**Publish or refresh a diagram inside a Markdown document**
+
+```text
+graphviz_publish_markdown(
+    project_dir=".",
+    dot_path="docs/diagrams/state-flow.dot",
+    markdown_path="README.md",
+    format="svg",
+    anchor="## State flow",
+)
+```
+
+The managed image block is inserted once and updated in place on later calls:
+
+```markdown
+<!-- graphviz:docs/diagrams/state-flow.dot -->
+![State flow](docs/diagrams/state-flow.svg)
+<!-- /graphviz:docs/diagrams/state-flow.dot -->
+```
+
+**Validate before committing**
+
+Call `graphviz_validate`: `layout.requires_bounded_layout` signals reflow or splitting,
+and `layout.requires_encapsulation` signals a graph over 25 nodes. Inspect rendered panels
+and their `boundary_connections` to confirm the breakdown preserves the intended flow.
+
+### Available tools
+
+| Tool | Purpose |
+| --- | --- |
+| `graphviz_environment` | Report the resolved `dot` path, version, engines, and limits. |
+| `graphviz_validate` | Validate a `.dot` source and report the computed layout. |
+| `graphviz_render` | Render an existing `.dot` source to SVG/PNG/PDF. |
+| `graphviz_render_source` | Write a `.dot` source and render it in one call. |
+| `graphviz_publish_markdown` | Render and insert/refresh a managed Markdown image block. |
+| `graphviz_sync` | Re-render a source and optionally refresh its Markdown block. |
+<!-- graphviz-mcp:end -->

@@ -1,0 +1,7 @@
+# Dependencies for tools/inverse_targets_export (export_inverse_targets.py
+# and the diag_*/eval_*/validate_* checks). Install from the repository root:
+#   .venv\Scripts\python.exe -m pip install -r tools/inverse_targets_export/requirements.txt
+# The mujoco pin must match versions.lock (PYTHON_MUJOCO_PACKAGE).
+mujoco==3.2.6
+numpy
+scipy

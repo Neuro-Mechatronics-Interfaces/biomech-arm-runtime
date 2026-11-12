@@ -1,0 +1,29 @@
+{
+  "mcpServers": {
+    "handoff": {
+      "type": "stdio",
+      "command": "handoff-mcp",
+      "args": [
+        "serve"
+      ],
+      "env": {
+        "HANDOFF_MCP_PROJECT_ROOT": "C:\\MyRepos\\CAD\\biomech-arm-runtime"
+      }
+    },
+    "graphviz": {
+      "type": "stdio",
+      "command": "C:\\MyRepos\\Python\\GraphViz_MCP\\.venv\\Scripts\\python.exe",
+      "args": [
+        "C:\\MyRepos\\Python\\GraphViz_MCP\\server.py"
+      ]
+    },
+    "latex": {
+      "type": "stdio",
+      "command": "C:\\MyRepos\\Python\\LaTeX_MCP\\.venv\\Scripts\\python.exe",
+      "args": [
+        "C:\\MyRepos\\Python\\LaTeX_MCP\\server.py"
+      ],
+      "cwd": "C:\\MyRepos\\CAD\\biomech-arm-runtime"
+    }
+  }
+}

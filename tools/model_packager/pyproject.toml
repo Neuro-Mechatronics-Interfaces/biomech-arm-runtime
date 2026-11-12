@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "model-packager"
+version = "0.1.0"
+description = "Package a MyoSuite/MuJoCo MJCF model into a self-contained validated deployment directory."
+requires-python = ">=3.10"
+# Build-time packaging utility dependencies only; the native runtime and
+# packaged models never require Python or these packages. MuJoCo validation
+# is done by the native tools/model_probe executable (pinned MuJoCo 3.2.6),
+# so the MuJoCo Python bindings are intentionally NOT required.
+dependencies = [
+    "lxml>=5,<7",  # real XML parser; preserves MJCF comments/license headers
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+model-packager = "model_packager.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["model_packager*"]
+
+[tool.pytest.ini_options]
+testpaths = ["../../tests/model_packager"]

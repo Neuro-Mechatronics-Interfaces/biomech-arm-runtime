@@ -33,3 +33,7 @@ __pycache__/
 *.user
 .codex/
 .claude/
+
+# LaTeX MCP local machine-specific configuration
+.vscode/mcp.json
+LATEX_MCP.md

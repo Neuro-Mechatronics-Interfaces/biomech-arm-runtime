@@ -1,0 +1,16 @@
+# MCP servers used by this repository (Handoff, GraphViz, LaTeX).
+#
+# Install (from the repository root, inside the project venv):
+#   python -m venv .venv
+#   .venv\Scripts\python.exe -m pip install -r tools/mcp/requirements.txt   # Windows
+#   .venv/bin/python -m pip install -r tools/mcp/requirements.txt           # macOS/Linux
+# or run tools/mcp/install-mcp.ps1 (Windows) / tools/mcp/install-mcp.sh.
+# See docs/mcp_setup.md for registration and system dependencies.
+#
+# Each server is installed from its GitHub repository at a pinned commit.
+# The pins below match the versions in each repo's pyproject.toml; bump the
+# commit (and the version note) together after verifying the new upstream.
+# Requires Python >= 3.11 (GraphViz/LaTeX servers) and Git on PATH.
+handoff-mcp @ git+https://github.com/m053m716/Handoff_MCP.git@0dbf13cf64ec946ebf87a4fb759433151f379260  # v1.0.0
+graphviz-mcp @ git+https://github.com/m053m716/GraphViz_MCP.git@dafb26e7095d1556df97a930ee7e9d33eb0e00bb  # v1.1.0
+latex-mcp @ git+https://github.com/m053m716/LaTeX_MCP.git@ddad27cc592a907cc3a3769f471787920861e33b  # v1.0.0
